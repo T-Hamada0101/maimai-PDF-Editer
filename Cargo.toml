@@ -1,6 +1,6 @@
 [package]
 name = "maimai-pdf-editer"
-version = "0.1.22"
+version = "0.1.23"
 license = "MIT"
 edition = "2024"
 rust-version = "1.99.1"

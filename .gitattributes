@@ -8,3 +8,4 @@
 models/mixed-v1/inference.yml -text
 vendor/reader-ocr/** -text
 models/standard/** -text
+*.pdf binary

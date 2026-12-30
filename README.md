@@ -12,21 +12,21 @@ PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE �
 
 **インストーラー不要のZIP形式です。** ダウンロードした ZIP を展開し、フォルダー内の maimai-PDF-Editer.exe を起動してください。
 
-**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.22/maimai-PDF-Editer-v0.1.22-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
+**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.23/maimai-PDF-Editer-v0.1.23-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
 
 ### アップデートの確認方法
 
-**公開版 v0.1.22** では、上の「最新版を確認」リンクから GitHub Releases を開いてください。
+**v0.1.23 から「メニュー」→「バージョン情報」→「アップデートを確認」** で、既定のブラウザーに GitHub の最新リリースを表示できます。ページが開かないときは、アプリに表示された URL を `Ctrl+C` でコピーし、ブラウザーのアドレスバーに貼り付けてください。
 
-**開発版 v0.1.23（未公開）** では、「メニュー」→「バージョン情報」→「アップデートを確認」を押すと、既定のブラウザーで最新リリースのページが開きます。ブラウザーが表示されない場合は、アプリに表示された URL を `Ctrl+C` でコピーして、ブラウザーのアドレスバーに貼り付けてください。
+[バージョン情報の画面](manual/shots/about.png) ｜ [URL の表示例](manual/shots/release.png)
 
 アプリは自動で更新を確認したり、インストールしたりしません。新しい版を使うには、Windows x64 版の ZIP をダウンロードし、別のフォルダーに展開して EXE を起動してください。WebView2 ランタイムの更新・診断通信は別です。
 
-## v0.1.22 を試す
+## v0.1.23 を試す
 
-GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.1.22) から `maimai-PDF-Editer-v0.1.22-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
+GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.1.23) から `maimai-PDF-Editer-v0.1.23-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
 
-[操作ガイド（PDF・全8ページ）](manual/manual.pdf) ｜ [デモ用の納品書（画像PDF）](manual/demo.pdf) ｜ [全スクリーンショット](manual/shots/)
+[操作ガイド（PDF・全9ページ）](manual/manual.pdf) ｜ [デモ用の納品書（画像PDF）](manual/demo.pdf) ｜ [全スクリーンショット](manual/shots/)
 
 ![伝票番号の認識結果と原稿を照合する画面](manual/shots/line.png)
 
@@ -69,7 +69,9 @@ GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases
 
 ## 使用ライブラリと OCR モデル
 
-PDF の処理と OCR は Rust で実装したワーカーが担当し、操作画面は WebView2 で表示します。利用時に必要なのは Windows x64 と Microsoft Edge WebView2 ランタイムです。Python、Darkline 本体、専用 GPU は不要です。PPTX の書き出しにも PowerPoint は必要ありません。
+PDF の処理と OCR は Rust で実装したワーカーが担当し、操作画面は WebView2 で表示します。利用時に必要なのは Windows x64 と Microsoft Edge WebView2 ランタイムです。Darkline 本体、専用 GPU は不要です。PPTX の書き出しにも PowerPoint は必要ありません。
+
+**通常のビルド・実行・日本語 OCR に Python は不要です。** Python を使うのは、大量ページの検証用（`tests/page-fixture.py`）と印刷・権限制限の検証用（`tests/print-fixtures.py`）の PDF を生成する 2 本だけです。
 
 ### PDF を開いてから文字を読み取るまで
 

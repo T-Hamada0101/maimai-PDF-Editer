@@ -979,8 +979,27 @@ Object.assign(actions,{
     info.append(owner,el('div','aboutEngine',engine),tech,
       el('div','aboutCredits','Copyright 2014 The PDFium Authors\nCopyright (c) PaddlePaddle Authors. All rights reserved.'),
       el('div','aboutLocal','PDF と OCR はこの PC の AppContainer 内で処理します。PDF は別名で保存します。'));
-    const r=await promptUser(product+'　v'+version,info,['閉じる','ライセンス全文を表示']);
-    if(r!==1)return;
+    const choices=['閉じる','ライセンス全文を表示'];
+    if(product===original){
+      choices.splice(1,0,'アップデートを確認');
+      info.append(el('div','aboutLocal','「アップデートを確認」で既定のブラウザーに GitHub の最新リリースを開きます。'));
+    }
+    const r=await promptUser(product+'　v'+version,info,choices);
+    if(r===1&&product===original){
+      const {url,opened}=await native('openLatestRelease');
+      const fallback=el('div','',opened
+        ?'ブラウザーに表示されない場合は、次の URL をコピーして開いてください。'
+        :'既定のブラウザーを開けませんでした。次の URL をコピーして開いてください。');
+      const field=el('textarea','releaseUrl');field.rows=2;
+      field.readOnly=true;field.value=url;
+      field.setAttribute('aria-label','最新リリースの URL');
+      field.onfocus=field.onclick=()=>field.select();
+      fallback.append(field);
+      const dialog=promptUser('GitHub の最新リリース',fallback,['閉じる']);
+      field.focus();
+      return dialog;
+    }
+    if(r!==choices.length-1)return;
     const texts=await native('notices');
     const panel=el('div','licensePanel'),picker=el('div','even'),content=el('div','licenseText');
     picker.setAttribute('role','group');picker.setAttribute('aria-label','ライセンスの種類');

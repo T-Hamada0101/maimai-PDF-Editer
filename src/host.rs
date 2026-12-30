@@ -500,6 +500,26 @@ impl Host {
                 }
                 return Ok(yes);
             }
+            "openLatestRelease" if TITLE == crate::config::ORIGINAL => {
+                // Only the fixed public release URL may cross this boundary.
+                use windows::Win32::UI::{
+                    Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL,
+                };
+                use windows::core::{HSTRING, PCWSTR};
+                const URL: &str =
+                    "https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest";
+                let result = unsafe {
+                    ShellExecuteW(
+                        Some(windows::Win32::Foundation::HWND(self.hwnd)),
+                        PCWSTR::null(),
+                        &HSTRING::from(URL),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                return Ok(Some(json!({"opened": result.0 as isize > 32, "url": URL})));
+            }
             "notices" => return Ok(Some(json!(crate::config::notices()))),
             _ => {}
         }

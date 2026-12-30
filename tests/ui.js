@@ -97,6 +97,8 @@ async function runChecks(){
       assert(tech.join('|')==='PDFium|PaddleOCR|mixed-v1|Darkline|RTen|WebView2|Rust','technology list');
       assert(body.innerText.includes('Copyright (c) PaddlePaddle Authors.')&&
         body.innerText.includes('mixed-v1')&&body.scrollWidth<=body.clientWidth,'OCR credits or layout');
+      const updates=Array.from(dialog.querySelectorAll('.choices button')).filter(b=>b.textContent==='アップデートを確認');
+      assert(updates.length===(product===original?1:0),'update button must match the release brand');
       await shot('about');
       actions.theme();await shot('about-dark');actions.theme();
       dialog.querySelector('.choices button:last-child').click();
