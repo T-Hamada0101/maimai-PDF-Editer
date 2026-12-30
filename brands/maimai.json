@@ -1,0 +1,6 @@
+{
+  "name": "maimai-PDF-Editer",
+  "executable": "maimai-PDF-Editer",
+  "appId": "maimai.PdfEditer",
+  "profile": "maimai/maimai-PDF-Editer"
+}

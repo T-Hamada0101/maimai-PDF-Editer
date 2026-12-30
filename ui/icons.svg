@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0"><defs>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M2 11 12 2l10 9M5 9v12h5v-7h4v7h5V9"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5ZM14 2v6h5M8 12h8m-8 4h5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><path d="M4 4h16v16H4Z"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M3 12h18"/></symbol>
+  <symbol id="i-pane" viewBox="0 0 24 24"><path d="M20 4H4q-2 0-2 2v12q0 2 2 2h16q2 0 2-2V6q0-2-2-2M9 4v16"/></symbol>
+  <symbol id="i-side" viewBox="0 0 24 24"><path d="M20 4H4q-2 0-2 2v12q0 2 2 2h16q2 0 2-2V6q0-2-2-2M15 4v16"/></symbol>
+  <symbol id="i-view" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6m4-3h10"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M2 8V4h14v4M9 4v15m-3 0h5m2-4 6-6 3 3-6 6-4 1Zm5-5 3 3"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><path d="M3 4h18v16H3ZM3 16l6-6 6 6 3-3 3 3M16 7a1.5 1.5 0 1 1-.01 0"/></symbol>
+  <symbol id="i-ocr" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M8 16l4-10 4 10m-6.7-3h5.4"/></symbol>
+  <symbol id="i-pages" viewBox="0 0 24 24"><path d="M3 4h6v6H3ZM15 14h6v6h-6ZM14 4h3a3.5 3.5 0 0 1 3 5m-3-1 3 2 2-3M10 20H7a3.5 3.5 0 0 1-3-5m-2 2 2-3 3 2"/></symbol>
+  <symbol id="i-convert" viewBox="0 0 24 24"><path d="M12 21H4V3h10l5 5v3M14 3v6h5m-8 7h10m-4-4 4 4-4 4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M4 10h11a5 5 0 1 1 0 10h-3"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 4l6 6-6 6m5-6H9a5 5 0 1 0 0 10h3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10 3a7 7 0 1 0 .01 0M15 15l6 6"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M4 3h13l4 4v14H3V3ZM8 3v6h8V3M7 21v-8h10v8"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2.5"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 8V3h12v5M6 17H2V9h20v8h-4M6 14h12v7H6Zm12-2h1"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M7 13V6a1.6 1.6 0 0 1 3.2 0v5-7.4a1.6 1.6 0 0 1 3.2 0V11 5a1.6 1.6 0 0 1 3.2 0v7-4a1.6 1.6 0 0 1 3.2 0v7q0 7-7 7-4 0-6-3L3 13q-1-2 1-2l3 3"/></symbol>
+  <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M4 2l16 11-7 1 4 7-3 1-4-7-5 5Z"/></symbol>
+  <symbol id="i-width" viewBox="0 0 24 24"><path d="M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M4 12h.8m6.8 0h.8m6.8 0h.8"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M20 9A9 9 0 1 0 20 16m0-13v6h-6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1 0 7M4 3v6h6"/></symbol>
+  <symbol id="i-auto" viewBox="0 0 24 24"><path d="M21 8A10 10 0 1 0 21 16m0-14v6h-5M8 16l4-10 4 10m-6.5-3h5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M21 12H3m7-7-7 7 7 7"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-actual" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5ZM14 2v6h5M8 13l1-1v5m3-4v.2m0 2.8v.2m2-3.2 1-1v5"/></symbol>
+  <symbol id="i-zin" viewBox="0 0 24 24"><path d="M10 3a7 7 0 1 0 .01 0M15 15l6 6M7 10h6m-3-3v6"/></symbol>
+  <symbol id="i-zout" viewBox="0 0 24 24"><path d="M10 3a7 7 0 1 0 .01 0M15 15l6 6M7 10h6"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M3 13 14 2l8 8-10 10H9Zm5-5 8 8m-5 4h10"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><path d="M8 4H2v16h6m8 0h6V4h-6M12 2v4m0 4v4m0 4v4"/></symbol>
+  <symbol id="i-crop" viewBox="0 0 24 24"><path d="M2 6h16v16M6 2v16h16M20 4l-9 9"/></symbol>
+  <symbol id="i-number" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5ZM14 2v6h5M9 10l-1 8m6-8-1 8m-6-6h9m-9 4h9"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 8h12v13H9ZM5 16H3V3h12v2"/></symbol>
+  <symbol id="i-add" viewBox="0 0 24 24"><path d="M10 21H4V3h10l5 5v3M14 3v6h5m-7 8h10m-5-5v10"/></symbol>
+  <symbol id="i-compact" viewBox="0 0 24 24"><path d="M3 3l6 6m-6 0h6V3m12 0-6 6m6 0h-6V3M3 21l6-6m-6 0h6v6m12 0-6-6m6 0h-6v6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 3a9.3 9.3 0 1 0 11 12Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l5 6L20 6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 .01 0M12 11v6m0-10v.4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 6h8l2 2h10v12H2ZM2 6V4h8l2 2h8v2"/></symbol>
+  <symbol id="i-local" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="m8 10 3 3 5-6m-4 10v4m-5 0h10"/></symbol>
+  <symbol id="i-documents" viewBox="0 0 204 172">
+    <circle cx="99" cy="87" r="81" fill="var(--hi)"/>
+    <g stroke-linejoin="round" stroke-linecap="round">
+      <rect x="44" y="33" width="88" height="112" rx="6" fill="#5a95df" transform="rotate(-14 88 89)"/>
+      <rect x="53" y="28" width="88" height="115" rx="6" fill="#c2dbfb" stroke="#6896d4" transform="rotate(-7 97 85)"/>
+      <path d="M74 21a6 6 0 0 0-6 6v113a6 6 0 0 0 6 6h81a6 6 0 0 0 6-6V46l-25-25Z" fill="#e4edfa"/>
+      <path d="M72 18a6 6 0 0 0-6 6v113a6 6 0 0 0 6 6h81a6 6 0 0 0 6-6V43l-25-25Z" fill="#fff" stroke="#507cb3" stroke-width="1.6"/>
+      <path d="M134 18v20a5 5 0 0 0 5 5h20Z" fill="#d1e5ff" stroke="#507cb3" stroke-width="1.6"/>
+      <path d="M83 70h57M83 81h42M83 124h28" fill="none" stroke="#adc1da" stroke-width="4"/>
+      <rect x="47" y="33" width="62" height="29" rx="5" fill="#d83e4e"/>
+      <path d="M60 54V41h5a4 4 0 0 1 0 8h-5m15-8v13h3a6.5 6.5 0 0 0 0-13Zm17 13V41h8m-8 6h6" fill="none" stroke="#fff" stroke-width="2.7"/>
+      <rect x="79" y="91" width="77" height="23" rx="2" fill="#cdeeea"/>
+      <path d="M88 99h42m-42 8h26m9 0h19" stroke="#17817c" stroke-width="3"/>
+      <path d="M84 88h-9v8m0 13v8h9m67-29h9v8m0 13v8h-9" fill="none" stroke="#00877b" stroke-width="2.5"/>
+      <path d="m140 108 5 23 5-6 8 9 5-5-9-8 8-4Z" fill="#1555ac" stroke="#fff" stroke-width="1.5"/>
+    </g>
+  </symbol>
+</defs></svg>

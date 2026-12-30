@@ -1,0 +1,1 @@
+mixed-v1 is a modified version of PaddlePaddle PP-OCRv6_small_rec (Apache-2.0). The final CTC layer was fine-tuned for forms and manuals, the dictionary was restricted to Japanese and English, and the weights were quantized to INT8.

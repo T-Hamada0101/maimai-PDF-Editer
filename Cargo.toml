@@ -1,0 +1,55 @@
+[package]
+name = "maimai-pdf-editer"
+version = "0.1.22"
+license = "MIT"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[[bin]]
+name = "PdfEditor"
+path = "src/main.rs"
+
+[features]
+ui-test = []
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+reader-ocr = { path = "vendor/reader-ocr", default-features = false, features = ["paddle"] }
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+sha2 = "0.11"
+subsetter = {version = "0.2.6", default-features = false}
+ttf-parser = "0.25.1"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+webview2-com = "0.39.1"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing",
+    "Win32_Security", "Win32_Security_Isolation", "Win32_Security_Authorization",
+    "Win32_Storage_Xps", "Win32_Storage_FileSystem", "Win32_System_JobObjects",
+    "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_SystemInformation",
+    "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader",
+    "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"
+rten-onnx = "0.28"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+sha2 = "0.11"
+
+[profile.release]
+opt-level = 3
+codegen-units = 12
+strip = "symbols"
+incremental = false
