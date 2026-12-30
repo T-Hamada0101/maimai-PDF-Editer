@@ -1,15 +1,18 @@
 # maimai-PDF-Editer
 
-**専用 GPU のない一般的な Windows PC でも、CPU だけで日本語 OCR が使える軽量な PDF エディターです。**
+**会社で気兼ねなく使える、Windows 専用の軽量 PDF エディターです。**
 
-スキャンした納品書や取扱説明書から日本語を読み取り、品番や商品名で検索できる PDF にできます。文字認識はお使いの PC 内で完結するため、文書をクラウドに送る必要はありません。
+某 Acro\*\* Reader が重い・ウザい・あれすぎる問題、自分で作って解決しました。
 
-PDF の内容をほかの資料に活用したいときは、用途に合わせて書き出せます。
+- **CPU だけで日本語 OCR。** 専用 GPU はいりません。
+- **パワポ（PPTX）・HTML・TXT に書き出せます。**
+- **そこそこセキュア。** PDF の編集・変換・OCR は PC 内で完結。文書を外部サーバーに送信せず、PDF 内の JavaScript も実行しません。
 
-- **HTML** なら、元のレイアウトに近い形でブラウザーで読めます。
-- **PPTX** なら、PowerPoint で文章を書き換えたり、図を動かしたりできます。
+PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE に全部入り。まずは気軽に落として使ってみてください。
 
-Windows x64 対応。PDFium と 2 種類の日本語 OCR モデルを 1 個の EXE に内蔵し、PDF の閲覧、編集、変換、印刷に対応しています。
+**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.22/maimai-PDF-Editer-v0.1.22-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
+
+アプリは自動で更新を確認しません。画面表示に必要な Microsoft Edge WebView2 ランタイムの更新・診断通信は別です。
 
 ## v0.1.22 を試す
 
