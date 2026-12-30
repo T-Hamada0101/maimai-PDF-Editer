@@ -14,7 +14,13 @@ PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE �
 
 **[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.22/maimai-PDF-Editer-v0.1.22-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
 
-v0.1.22 は自動で更新を確認しません。最新版は上のリンクから確認できます。画面表示に必要な Microsoft Edge WebView2 ランタイムの更新・診断通信は別です。
+### アップデートの確認方法
+
+**公開版 v0.1.22** では、上の「最新版を確認」リンクから GitHub Releases を開いてください。
+
+**開発版 v0.1.23（未公開）** では、「メニュー」→「バージョン情報」→「アップデートを確認」を押すと、既定のブラウザーで最新リリースのページが開きます。ブラウザーが表示されない場合は、アプリに表示された URL を `Ctrl+C` でコピーして、ブラウザーのアドレスバーに貼り付けてください。
+
+アプリは自動で更新を確認したり、インストールしたりしません。新しい版を使うには、Windows x64 版の ZIP をダウンロードし、別のフォルダーに展開して EXE を起動してください。WebView2 ランタイムの更新・診断通信は別です。
 
 ## v0.1.22 を試す
 
