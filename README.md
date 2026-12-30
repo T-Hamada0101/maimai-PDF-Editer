@@ -10,9 +10,11 @@
 
 PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE に全部入り。まずは気軽に落として使ってみてください。
 
+**インストーラー不要のZIP形式です。** ダウンロードした ZIP を展開し、フォルダー内の maimai-PDF-Editer.exe を起動してください。
+
 **[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.22/maimai-PDF-Editer-v0.1.22-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
 
-アプリは自動で更新を確認しません。画面表示に必要な Microsoft Edge WebView2 ランタイムの更新・診断通信は別です。
+v0.1.22 は自動で更新を確認しません。最新版は上のリンクから確認できます。画面表示に必要な Microsoft Edge WebView2 ランタイムの更新・診断通信は別です。
 
 ## v0.1.22 を試す
 
