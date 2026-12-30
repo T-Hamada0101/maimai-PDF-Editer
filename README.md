@@ -13,7 +13,7 @@ Windows x64 対応。PDFium と 2 種類の日本語 OCR モデルを 1 個の E
 
 ## v0.1.22 を試す
 
-GitHub の **Releases** から `maimai-PDF-Editer-v0.1.22-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
+GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.1.22) から `maimai-PDF-Editer-v0.1.22-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
 
 [操作ガイド（PDF・全8ページ）](manual/manual.pdf) ｜ [デモ用の納品書（画像PDF）](manual/demo.pdf) ｜ [全スクリーンショット](manual/shots/)
 
@@ -55,6 +55,44 @@ GitHub の **Releases** から `maimai-PDF-Editer-v0.1.22-windows-x64.zip` を�
 初期値は「標準（PP-OCRv6 small）」です。伝票や取扱説明書には「追加学習版（mixed-v1）」も試せます。2 つのモデルは検出と向き判定を共有します。認識結果と座標は文書を開いている間だけメモリに保持します。数値や固有名詞は原稿と照合してください。
 
 [mixed-v1 の学習内容と評価](models/mixed-v1/README.md) に、文字辞書の例、変更内容、既知の制約をまとめています。学習用の画像や転記データは含まれていません。
+
+## 使用ライブラリと OCR モデル
+
+PDF の処理と OCR は Rust で実装したワーカーが担当し、操作画面は WebView2 で表示します。利用時に必要なのは Windows x64 と Microsoft Edge WebView2 ランタイムです。Python、Darkline 本体、専用 GPU は不要です。PPTX の書き出しにも PowerPoint は必要ありません。
+
+### PDF を開いてから文字を読み取るまで
+
+1. **PDFium** がページを画像に描画します。
+2. **reader-ocr** がページの向き、文字の位置、文字列の順に処理します。各モデルの推論は **RTen** が CPU 上で実行します。
+3. 読み取った文字と位置を画面に表示します。原稿と照合して「検索用の文字を反映」を押すと、検索できる文字を PDF に追加できます。
+
+| 処理 | 採用したライブラリ・モデル | ライセンス |
+|---|---|---|
+| PDF の表示・編集・保存 | [PDFium](https://pdfium.googlesource.com/pdfium/) chromium/8196 を静的リンク | BSD-3-Clause、[関連部品の通知](assets/PDFIUM-NOTICES.txt) |
+| OCR 処理 | [reader-ocr](vendor/reader-ocr/UPSTREAM.md) 0.1.0（Darkline v1.5.17 由来、Paddle 機能のみ） | MIT を選択 |
+| ONNX モデルの推論 | RTen / rten-tensor 0.28.0 | MIT または Apache-2.0 |
+| 原稿の向き判定 | [PP-LCNet_x1_0_doc_ori](https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx) | Apache-2.0 |
+| 文字領域の検出 | [PP-OCRv6_small_det](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx) | Apache-2.0 |
+| 文字認識（標準） | [PP-OCRv6_small_rec](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx) | Apache-2.0 |
+| 文字認識（追加学習版） | [mixed-v1](models/mixed-v1/README.md)（標準の認識モデルを伝票・取扱説明書向けに調整） | Apache-2.0、[変更通知](assets/MIXED-NOTICE.txt) |
+
+### 画面表示・画像処理・ファイル変換
+
+[HTML 出力](src/export_html.rs) では、紙面の見た目を保つ画像と検索・選択用の文字を一つのファイルにまとめます。[PPTX 出力](src/export_pptx.rs) では、文字や図の位置からスライドの XML を組み立て、ZIP 形式にまとめます。
+
+| 用途 | ライブラリとバージョン | ライセンス |
+|---|---|---|
+| HTML・CSS・JavaScript の操作画面と Rust の連携 | webview2-com 0.39.1 | MIT（Rust バインディング） |
+| Windows API、印刷、ファイル選択 | windows / windows-core 0.62.2、windows-sys 0.61.2 | MIT または Apache-2.0 |
+| PNG・JPEG の処理 | image 0.25.10、png 0.18.1 | MIT または Apache-2.0 |
+| フォント解析・必要な字形の抽出 | ttf-parser 0.25.1、subsetter 0.2.6 | MIT または Apache-2.0 |
+| 文字の正規化 | unicode-normalization 0.1.26 | MIT または Apache-2.0 に加え Unicode-3.0 |
+| PPTX・DOCX・XLSX の作成 | zip 9.10.1 | MIT |
+| データ変換・画面との通信 | serde 1.0.230、serde_json 1.0.157、base64 0.22.1 | MIT または Apache-2.0 |
+| エラー処理・ハッシュ計算 | anyhow 1.0.105、sha2 0.11.3 | MIT または Apache-2.0 |
+| ビルド時の Windows リソース・ONNX メタデータ処理 | embed-resource 3.0.12、rten-onnx 0.28.0 | 前者は MIT、後者は MIT または Apache-2.0 |
+
+直接利用するライブラリは [Cargo.toml](Cargo.toml)、間接依存を含む固定バージョンは [Cargo.lock](Cargo.lock)、Windows x64 向けのライセンス全文は [Rust 依存ライブラリ一覧](assets/RUST-NOTICES.txt) で確認できます。
 
 ## ソースからビルドする
 
