@@ -53,7 +53,183 @@ impl Line {
             })
     }
 }
+
+// Reconstruct a repeated illustration grid from the rendered page, independent
+// of the PDF's clipping paths, image strips and individual drawing primitives.
+fn bands(flags: impl Iterator<Item = bool>, gap: usize) -> Vec<(usize, usize)> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (i, on) in flags.enumerate() {
+        if !on {
+            continue;
+        }
+        if let Some(last) = spans.last_mut()
+            && i - last.1 < gap
+        {
+            last.1 = i + 1
+        } else {
+            spans.push((i, i + 1))
+        }
+    }
+    spans
+}
+fn panels(sheet: &Raster, scale: [f32; 2]) -> Vec<Pixels> {
+    let (w, h) = (sheet.width as usize, sheet.height as usize);
+    if w < 240 || h < 240 || w > h * 2 {
+        return vec![];
+    }
+    let [sx, sy] = scale;
+    let ink = |x: usize, y: usize| {
+        sheet.pixels[4 * (y * w + x)..4 * (y * w + x) + 3]
+            .iter()
+            .any(|&c| c < 246)
+    };
+    // Ignore marginal running headers and narrow vertical rules in the row projection.
+    let rows = bands(
+        (0..h).map(|y| (w / 6..w - w / 6).filter(|&x| ink(x, y)).nth(3).is_some()),
+        (sy * 1.9).round().max(1.) as usize,
+    );
+    let mut cells = Vec::new();
+    let mut accepted = 0;
+    for (t, b) in rows {
+        if b - t < (40. * sy) as usize || b - t > h / 3 || t < 2 || b + 2 >= h {
+            continue;
+        }
+        let cols = bands(
+            (0..w).map(|x| (t..b).any(|y| ink(x, y))),
+            (sx * 5.).round().max(2.) as usize,
+        );
+        let Some(max) = cols.iter().map(|(l, r)| r - l).max() else {
+            continue;
+        };
+        let row: Vec<_> = cols
+            .into_iter()
+            .filter(|(l, r)| (r - l) * 4 >= max * 3)
+            .collect();
+        if !(3..=8).contains(&row.len()) || max * row.len() < w / 2 || max < (42. * sx) as usize {
+            continue;
+        }
+        let wanted = row.len();
+        let mut rects = vec![];
+        for (l, r) in row {
+            if l < 2 || r + 2 >= w {
+                break;
+            }
+            let rect = [l - 1, t - 1, r + 1, b + 1];
+            // A white moat avoids cutting an isolated object or a common rule.
+            if (l - 1..=r)
+                .filter(|&x| ink(x, t - 1) || ink(x, b))
+                .nth(4)
+                .is_some()
+                || (t..b).any(|y| ink(l - 1, y) || ink(r, y))
+            {
+                break;
+            }
+            let mut strong = 0;
+            for y in t..b {
+                if (l..r).any(|x| {
+                    sheet.pixels[4 * (y * w + x)..4 * (y * w + x) + 3]
+                        .iter()
+                        .any(|&c| c < 150)
+                }) {
+                    strong += 1
+                }
+            }
+            if strong * 2 < b - t {
+                break;
+            }
+            rects.push(rect);
+        }
+        if rects.len() == wanted {
+            accepted += 1;
+            cells.extend(rects)
+        }
+    }
+    if accepted < 3 || cells.len() > 128 {
+        return vec![];
+    }
+    cells
+}
+
+// Recover a small solid label only if a uniform surround can be restored.
+fn badge(
+    sheet: &mut Raster,
+    line: &Line,
+    scale: [f32; 2],
+    grid: [usize; 2],
+) -> Result<Option<Tile>> {
+    let [w, h] = grid;
+    let [x, y, r, b] = pixel_rect(line.bounds, scale, grid, 0);
+    let (cx, cy) = ((x + r) / 2, (y + b) / 2);
+    if cx >= w || cy >= h || r <= x || b <= y {
+        return Ok(None);
+    }
+    let color = |i: usize, j: usize| -> [u8; 4] {
+        sheet.pixels[(j * w + i) * 4..(j * w + i) * 4 + 4]
+            .try_into()
+            .unwrap()
+    };
+    let face = color(cx, cy);
+    let mut l = cx;
+    let mut t = cy;
+    let mut u = cx;
+    let mut v = cy;
+    while l > 0 && color(l - 1, cy) == face {
+        l -= 1
+    }
+    while t > 0 && color(cx, t - 1) == face {
+        t -= 1
+    }
+    while u < w && color(u, cy) == face {
+        u += 1
+    }
+    while v < h && color(cx, v) == face {
+        v += 1
+    }
+    if l < 3
+        || t < 3
+        || u + 3 >= w
+        || v + 3 >= h
+        || l > x
+        || u < r
+        || t > y
+        || v < b
+        || u - l > w / 4
+        || v - t > 5 * (b - y)
+    {
+        return Ok(None);
+    }
+    let rect = [l - 2, t - 2, u + 2, v + 2];
+    let back = color(l - 2, t - 2);
+    if face == back
+        || (l - 2..u + 2).any(|i| color(i, t - 2) != back || color(i, v + 1) != back)
+        || (t - 2..v + 2).any(|j| color(l - 2, j) != back || color(u + 1, j) != back)
+    {
+        return Ok(None);
+    }
+    if positions(rect, w)
+        .filter(|&p| sheet.pixels[p * 4..p * 4 + 4] == face)
+        .count()
+        * 4
+        < pixels(rect) * 3
+    {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    for p in positions(rect, w) {
+        let pixel = &mut sheet.pixels[p * 4..p * 4 + 4];
+        if pixel == back {
+            data.extend_from_slice(&[0; 4])
+        } else {
+            data.extend_from_slice(pixel);
+            pixel.copy_from_slice(&back)
+        }
+    }
+    Ok(Some(make_tile(rect, data)?))
+}
 pub(super) struct LayoutPage {
+    pub badges: Vec<(usize, usize)>,
+    pub labels: Vec<Vec<usize>>,
+    pub panels: usize,
     pub number: usize,
     pub points: [f32; 2],
     pub grid: [usize; 2],
@@ -194,6 +370,28 @@ fn tighten(
         }
     }
     Ok(bounds)
+}
+
+// Join spaced Japanese glyphs only within one illustration. Preserve tracking.
+fn join_label(prev: &mut Line, next: &Line) -> bool {
+    let em = prev.em;
+    let dx = next.origin[0] - prev.origin[0] - prev.advance;
+    if !matches!(prev.text.chars().count(), 1..=7)
+        || next.text.chars().count() != 1
+        || next.text.is_ascii()
+        || prev.text.is_ascii()
+        || prev.rgb != next.rgb
+        || prev.bold != next.bold
+        || (next.em - em).abs() > em * 0.05
+        || (next.origin[1] - prev.origin[1]).abs() > em * 0.1
+        || !(0.8..=2.25).contains(&(dx / em))
+    {
+        return false;
+    }
+    prev.text.push_str(&next.text);
+    prev.advance = next.origin[0] - prev.origin[0];
+    prev.bounds = union(prev.bounds, next.bounds);
+    true
 }
 
 struct Run {
@@ -451,14 +649,61 @@ impl LayoutBudget {
             self.pixels <= 1_500_000_000,
             "画像が多すぎます。解像度を下げるかページを分けてください。"
         );
+        let mut cells = if layers == Layers::Editable {
+            panels(&raster, scale)
+        } else {
+            vec![]
+        };
+        let mut cell_boxes: Vec<Rect> = cells
+            .iter()
+            .map(|&[x, y, r, b]| {
+                [
+                    x as f32 / scale[0],
+                    y as f32 / scale[1],
+                    r as f32 / scale[0],
+                    b as f32 / scale[1],
+                ]
+            })
+            .collect();
+        // Text-heavy product grids can resemble illustrations. Preserve native
+        // text unless the cells are predominantly pictures with captions below.
+        if !glyphs.is_empty() && !cells.is_empty() {
+            let mut supported = 0;
+            for &[l, t, r, b] in &cell_boxes {
+                let (mut inside, mut below) = (0, 0);
+                for g in &glyphs {
+                    let [x, y] = g.origin;
+                    if x >= l - 4. && x <= r + 4. {
+                        if y >= t && y <= b {
+                            inside += 1
+                        }
+                        if y > b && y <= b + g.em * 2.2 {
+                            below += 1
+                        }
+                    }
+                }
+                if inside <= 18 && below >= 3 {
+                    supported += 1
+                }
+            }
+            if supported * 5 < cells.len() * 4 {
+                cells.clear();
+                cell_boxes.clear();
+            }
+        }
         let boxes = if layers == Layers::Facsimile {
             Vec::new()
         } else {
             doc.figure_boxes(number)?
+                .into_iter()
+                .filter(|&r| !cell_boxes.iter().any(|&c| overlap(r, c) > 0.))
+                .collect()
         };
         ensure!(boxes.len() <= 1024, "1ページの図が多すぎます。");
         let boxes = merge_figures(boxes);
-        let mut placed = Vec::new();
+        let mut placed: Vec<Line> = Vec::new();
+        let mut panel_labels = vec![Vec::<usize>::new(); cells.len()];
+        let mut figure_labels = vec![Vec::<usize>::new(); boxes.len()];
         let mut work = 8 * count + 2_000_000;
         let mut regions = boxes.clone();
         if let Some(clean) = clean {
@@ -484,20 +729,27 @@ impl LayoutBudget {
             } in runs
             {
                 let r = line.bounds;
-                // Labels within the drawing's vertical span travel with the
-                // artwork. Keep captions above and below it as editable text.
-                let in_diagram = boxes.iter().zip(regions.iter_mut()).any(|(&b, region)| {
-                    let cy = (r[1] + r[3]) * 0.5;
-                    if cy >= region[1] && cy <= region[3] && overlap(r, b) > area(r) * 0.7 {
-                        *region = union(*region, [r[0] - 0.8, r[1] - 0.8, r[2] + 0.8, r[3] + 0.8]);
-                        true
-                    } else {
-                        false
+                // Keep the association even after removing the painted glyphs.
+                let mut owner = cell_boxes
+                    .iter()
+                    .position(|&c| overlap(c, r) > area(r) * 0.5)
+                    .map(|i| &mut panel_labels[i]);
+                if owner.is_none() {
+                    for ((&b, region), indices) in
+                        boxes.iter().zip(&mut regions).zip(&mut figure_labels)
+                    {
+                        let cy = (r[1] + r[3]) * 0.5;
+                        if cy >= region[1] && cy <= region[3] && overlap(r, b) > area(r) * 0.7 {
+                            *region =
+                                union(*region, [r[0] - 0.8, r[1] - 0.8, r[2] + 0.8, r[3] + 0.8]);
+                            owner = Some(indices);
+                            break;
+                        }
                     }
-                });
+                }
                 if layers != Layers::Facsimile
                     && horizontal
-                    && !in_diagram
+                    && (owner.is_none() || layers == Layers::Editable)
                     && (2.0..=300.0).contains(&line.em)
                 {
                     let rect = pixel_rect(r, scale, grid, 1);
@@ -508,6 +760,17 @@ impl LayoutBudget {
                     if !matches!(line.ink, Ink::Printed) {
                         self.separate += 1
                     }
+                }
+                if let Some(indices) = owner
+                    && matches!(line.ink, Ink::Editable)
+                {
+                    if let Some(&last) = indices.last()
+                        && join_label(&mut placed[last], &line)
+                    {
+                        self.separate -= 1;
+                        continue;
+                    }
+                    indices.push(placed.len());
                 }
                 placed.push(line);
             }
@@ -549,7 +812,50 @@ impl LayoutBudget {
             }
         }
         let mut figures = Vec::new();
-        for region in regions {
+        for &rect in &cells {
+            let mut rgba = Vec::with_capacity(pixels(rect) * 4);
+            for p in positions(rect, grid[0]) {
+                let src = &mut raster.pixels[p * 4..p * 4 + 4];
+                if src == [255; 4] {
+                    rgba.extend_from_slice(&[0; 4])
+                } else {
+                    rgba.extend_from_slice(src);
+                    src.fill(255)
+                }
+            }
+            figures.push(make_tile(rect, rgba)?);
+        }
+        let mut badges = vec![];
+        if let Some(last) = cells.last()
+            && placed.len() <= 1024
+        {
+            for (i, line) in placed.iter().enumerate() {
+                if badges.len() >= 64
+                    || line.bounds[1] * scale[1] < last[3] as f32
+                    || !matches!(line.ink, Ink::Editable)
+                    || line.rgb.iter().any(|&c| c < 225)
+                {
+                    continue;
+                }
+                let Some((j, _)) = placed.iter().enumerate().find(|(j, a)| {
+                    matches!(a.ink, Ink::Editable)
+                        && a.em < line.em * 0.85
+                        && a.bounds[0] > line.bounds[2]
+                        && a.bounds[0] - line.bounds[2] < line.em * 4.
+                        && (a.bounds[1] - line.bounds[1]).abs() < line.em * 1.25
+                        && !badges.iter().any(|&(_, k)| k == *j)
+                }) else {
+                    continue;
+                };
+                if let Some(tile) = badge(&mut raster, line, scale, grid)? {
+                    figures.push(tile);
+                    badges.push((i, j));
+                }
+            }
+        }
+        let mut labels = panel_labels;
+        labels.resize(figures.len(), Vec::new());
+        for (region, indices) in regions.into_iter().zip(figure_labels) {
             let mut rect = pixel_rect(region, scale, grid, 0);
             // Capture the faint bottom of a shadow past a vector object's
             // bounding box, stopping at a gap or the next strong rule.
@@ -571,6 +877,7 @@ impl LayoutBudget {
                 .checked_sub(pixels(rect))
                 .context("図の重なりが多すぎます。")?;
             if let Some(part) = lift_picture(rect, &mut raster)? {
+                labels.push(indices);
                 figures.push(part)
             }
         }
@@ -602,6 +909,9 @@ impl LayoutBudget {
             "データ量が多すぎます。対象ページを分けるか、解像度を下げてください。"
         );
         Ok(LayoutPage {
+            labels,
+            badges,
+            panels: cells.len(),
             number,
             points,
             grid,
@@ -615,6 +925,26 @@ impl LayoutBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_panels_ignore_row_width_changes() {
+        let mut raster = Raster {
+            width: 600,
+            height: 800,
+            pixels: vec![255; 600 * 800 * 4],
+        };
+        for (i, n) in [3, 3, 4, 3].into_iter().enumerate() {
+            let y = 100 + i * 130;
+            for j in 0..n {
+                let x = 60 + j * 480 / n;
+                for p in positions([x, y, x + 440 / n, y + 85], 600) {
+                    raster.pixels[p * 4] = 0
+                }
+            }
+        }
+        assert_eq!(panels(&raster, [1., 1.]).len(), 13);
+        raster.pixels.fill(255);
+        assert!(panels(&raster, [1., 1.]).is_empty());
+    }
     fn glyph(ch: char, x: f32, y: f32) -> PlacedGlyph {
         PlacedGlyph {
             ch,

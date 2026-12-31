@@ -4,7 +4,6 @@ use super::*;
 use std::collections::HashMap;
 
 unsafe extern "C" {
-    fn FPDFText_GetTextObject(text: H, index: i32) -> H;
     fn FPDFText_GetMatrix(text: H, index: i32, matrix: *mut Matrix) -> i32;
     fn FPDFText_GetCharOrigin(text: H, index: i32, x: *mut f64, y: *mut f64) -> i32;
     fn FPDFText_GetFontSize(text: H, index: i32) -> f64;
@@ -17,7 +16,6 @@ unsafe extern "C" {
         b: *mut u32,
         a: *mut u32,
     ) -> i32;
-    fn FPDFPageObj_GetIsActive(object: H, active: *mut i32) -> i32;
     fn FPDFPageObj_SetIsActive(object: H, active: i32) -> i32;
 }
 

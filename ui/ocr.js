@@ -1,14 +1,24 @@
-// Draft OCR lives separately from the PDF until Apply. A change of model
+// Draft OCR lives separately from the PDF until Apply or Save. A change of model
 // must not relabel or replace lines that were already recognized.
 const ocr={selecting:false,box:null,pages:new Map(),line:null,anchor:null,selected:new Set(),applied:false,flat:[],rows:new Map()};
 const model=()=>$('model').value;
 const ocrRows=()=>ocr.flat;
 const canAddOCR=l=>!l.preview&&!l.existing&&!l.unchecked;
-const hasPendingOCR=()=>!ocr.applied&&ocr.flat.some(canAddOCR);
+const hasPendingOCR=()=>!ocr.applied&&ocr.flat.some(l=>canAddOCR(l)&&l.text.trim());
 const ocrModified=()=>hasPendingOCR()&&ocr.flat.some(changed);
 const ocrTurn=n=>ocr.applied||!ocr.pages.has(n)?null:ocr.pages.get(n).turn;
 const changed=l=>!l.preview&&(l.text!==l.original||l.visible);
 const confidence=l=>l.confidence==null?'unknown':l.confidence>=.9?'ok':l.confidence>=.8?'low':'veryLow';
+// pdfPaint describes the existing PDF layer. l.visible is an independent
+// instruction to paint a user's correction when applying new OCR.
+const isPDFText=l=>l.existing&&!l.unchecked&&l.pdfPaint==='visible';
+function existingHint(l){
+  if(l?.unchecked)return '既存文字との境界を確認できないため、追加を保留します。';
+  if(!l?.existing)return '';
+  if(isPDFText(l))return '青枠は PDF の表示文字です。訂正は「文字編集」で行えます。';
+  if(l.pdfPaint==='invisible')return '同じ位置に透明文字があります。重ねて追加しません。';
+  return '同じ位置に既存の文字があります。重ねて追加しません。';
+}
 const ocrHint='Enter で次へ、Shift+Enter で前へ。空欄は除外します。';
 function initOCR(){
   $('ocr').innerHTML=`
@@ -34,11 +44,15 @@ function initOCR(){
     <div id="ocrReviewLine" hidden tabindex="0" aria-label="選択した行の拡大表示"></div>
     <textarea class="ocrWrite" id="lineEdit" rows="2" maxlength="2500" aria-label="認識した文字を訂正" aria-describedby="lineHint" spellcheck="false" autocomplete="off"></textarea>
     <span class="note ocrWrite" id="lineHint"></span>
-    <label class="ocrWrite"><input type="checkbox" id="visible">この行を紙面でも訂正</label>
+    <div class="row ocrWrite ocrOptions">
+      <label><input type="checkbox" id="visible">この行を紙面でも訂正</label>
+      <label title="認識済みの範囲で、既存文字がない箇所だけに透明文字を追加します。"><input type="checkbox" id="includeOCR" checked>保存時に透明文字を追加</label>
+    </div>
     <button data-act="applyOCR" class="primary ocrWrite">検索用の文字を反映</button>
   `;
 
   $('indexToggle').onchange=toggleIndex;
+  $('includeOCR').onchange=()=>updateTabLabel(tab);
   $('orient').onchange=()=>{indexSettingsChanged();if(!$('orient').checked){state.auto=false;layout();run(render)}};
   $('model').onchange=()=>{$('exportModel').value=model();indexSettingsChanged()};
   $('lineEdit').oninput=e=>{
@@ -102,9 +116,11 @@ function patchRow(l){
   const b=ocr.rows.get(l);if(!b)return;
   if(l.preview){b.children[1].replaceChildren(reviewImage(l));return}
   b.classList.toggle('changed',changed(l));
-  b.classList.toggle('existing',l.existing);
+  b.classList.toggle('existing',l.existing||l.unchecked);
+  b.classList.toggle('pdfText',isPDFText(l));
+  if(l.existing||l.unchecked)b.children[1].dataset.kind=l.unchecked?'保留':l.pdfPaint==='invisible'?'透明':'既存';
   b.children[1].textContent=l.text||'（除外）';
-  b.title=(l.existing?'既存の文字と重なるため、PDF には追加しません。\n':'')+l.text;
+  b.title=[existingHint(l),l.text].filter(Boolean).join('\n');
 }
 function patchSelection(l,b){
   b.classList.toggle('otherPage',l.page!==state.page);
@@ -183,7 +199,7 @@ function showOCR(focus=true){
   const review=!!state.doc?.protected;
   $('ocr').classList.toggle('reviewOnly',review);
   $('ocrReviewNotice').hidden=!review;
-  findButton('clearOCR').title=review?'画面の認識結果を消去します。':'一覧と訂正を消去します。認識データはファイルを閉じるまでメモリに残ります。';
+  findButton('clearOCR').title=review?'画面の認識結果を消去します。':'一覧と訂正を消去し、対象ページを今回の保存候補から外します。';
   const {turnCount,actual,count,visible,existing:hasExisting}=ocr.summary??=summarizeOCR();
   $('recognized').textContent=ocr.flat.length?'全 '+ocr.flat.length+' 行　'+actual:'';
   const existing=d?.lines.filter(l=>l.existing).length||0;
@@ -193,9 +209,12 @@ function showOCR(focus=true){
     if(d.turn)status.push('右に '+d.turn+'° 回転');
     status.push(d.cached?'メモリから再利用':(d.ms/1000).toFixed(2)+' 秒');
     if(existing)status.push('既存 '+existing+' 行');
+    const held=d.lines.filter(l=>l.unchecked).length;
+    if(held)status.push('保留 '+held+' 行');
     if(!ocr.applied&&turnCount)status.push('補正予定 '+turnCount+' ページ');
   }else status.push(pageIndexLabel());
   $('ocrInfo').textContent=ocr.selecting?'紙面をドラッグして範囲を指定します。Esc で解除':status.join('　');
+  if(!ocr.selecting&&d?.lines.some(isPDFText))$('ocrInfo').append(el('span','pdfTextKey','青枠は既存の表示文字'));
   if(!ocr.flat.length){
     const empty=el('div','empty');
     empty.innerHTML=icon('ocr')+'<br>'+(d?.region?'範囲内に文字がありません。別の範囲を指定してください。':d?'このページから文字を読み取れませんでした。':'認識すると、ここに行ごとの文字と信頼度が表示されます。');
@@ -209,9 +228,8 @@ function showOCR(focus=true){
     ocr.flat.length?'このページに認識結果はありません':'行を選択してください';
   $('lineEdit').disabled=locked||!l||!canAddOCR(l);
   $('visible').disabled=$('lineEdit').disabled;$('visible').checked=!!l?.visible;
-  $('lineHint').textContent=l?.unchecked?'既存文字の位置が不明なためコピーのみ可能です。'
-    :l?.existing?'同じ位置の文字は追加しません。訂正は「文字編集」から行えます。'
-    :ocr.applied?'反映済みです。Ctrl+Z で元に戻せます。':l?.visible?'白い背景に訂正を表示します。元の画像は残ります。':ocrHint;
+  $('lineHint').textContent=existingHint(l)||(ocr.applied?'反映済みです。Ctrl+Z で元に戻せます。'
+    :l?.visible?'白い背景に訂正を表示します。元の画像は残ります。':ocrHint);
   if(focus){
     $('lineEdit').value=review?'':l?.text||'';
     const detail=$('ocrReviewLine');
@@ -232,7 +250,7 @@ function showOCR(focus=true){
       +(count&&hasExisting?'（'+count+' 行）':'');
 }
 const recognitionMarks=new WeakMap();
-const lineTitle=l=>(l.index+1)+' 行目'+(l.preview?'':'　'+l.text);
+const lineTitle=l=>[(l.index+1)+' 行目'+(l.preview?'':'　'+l.text),existingHint(l)].filter(Boolean).join('\n');
 function refreshOCRSelection(){
   const marks=recognitionMarks.get(layer());
   if(!marks)return drawLayers();
@@ -271,7 +289,7 @@ function drawRecognition(area){
   if(ocr.selecting)return;
   if(state.drawer)ocr.view?.resize();
   for(const l of ocr.pages.get(state.page)?.lines||[]){
-    const box=el('div','markBox '+confidence(l));
+    const box=el('div','markBox ocrMark '+(isPDFText(l)?'pdfText':confidence(l)));
     marks.set(l,{box,proof:l.visible?proof(area,l):null});
     place(box,l.bbox);
     box.classList.toggle('selected',l===ocr.line);
@@ -356,19 +374,26 @@ async function recognize(pages,region){
         const lines=res.lines.map((l,i)=>({
           page,index:i,angle:l.angle,
           ...(res.displayOnly?{preview:l.preview}:{text:l.text,original:l.text,visible:false,
-            existing:l.existing,continuation:l.continuation,unchecked:!!res.coverageError}),
+            existing:l.existing,pdfPaint:l.pdfPaint,continuation:l.continuation,unchecked:!!res.coverageError||l.unchecked}),
           bbox:l.bbox.map((v,j)=>clamp(v,0,j%2?h:w)),confidence:l.confidence
         })).filter(l=>l.bbox[2]-l.bbox[0]>.21&&l.bbox[3]-l.bbox[1]>.21);
         if(!lines.length)empty.push(page);
-        results.push({page,ms:res.ms,model:res.model,cached:res.cached,key:recognitionKey(opts),region,
+        results.push({page,ms:res.ms,model:res.model,cached:res.cached,key:recognitionKey(opts),region,opts,
           turn:opts.manual??(opts.orient?(360-res.angle)%360:0),lines});
       }catch(e){errors.push(page+' ページ　'+e.message);if(errors.length>=3)break}
     }
   },true);
   if(results.length){
     if(ocr.applied)resetOCR();
-    for(const item of results)ocr.pages.set(item.page,item);
-    indexOCR();showOCR();
+    for(const item of results){
+      ocr.pages.set(item.page,item);
+      // Even a region request populates a full-page cache. Only save the
+      // explicit scope and never fill the rest after clearing the draft.
+      if(!state.doc.protected)excludedAuto.add(item.page);
+      // Saved pages were already counted as done before manual recognition.
+      if(searchJob&&background?.saved.has(item.page))extendSearch(item.page);
+    }
+    indexOCR();showOCR();updateTabLabel(tab);
     const n=results.find(r=>r.page===originalPage)?.page||results[0].page;
     await go(n);
   }
@@ -383,22 +408,14 @@ async function recognize(pages,region){
 }
 async function applyOCR(){
   if(!editable()||!hasPendingOCR()||!ocr.pages.has(state.page))return;
-  const lines=[],turns={};
-  for(const r of ocr.pages.values()){
-    const used=r.lines.filter(l=>canAddOCR(l)&&l.text.trim());
-    for(const l of used){
-      const {page,bbox,text,visible,angle}=l;
-      lines.push({page,bbox,text:text.trim(),visible,angle,cover:visible});
-    }
-    if(r.turn&&used.length)turns[r.page]=r.turn;
-  }
-  if(!lines.length)return toast('反映する文字がありません。');
-  if(lines.some(l=>l.visible)&&!await promptUser('紙面にも訂正を反映しますか？','指定した行に白い背景と文字を重ねます。元の画像や図は PDF 内に残ります。機密情報の削除には使えません。',['キャンセル','反映する']))return;
-  const applied=await mutate('overlay',{lines,turns},state.page,()=>{
+  const {count,visible}=summarizeOCR();
+  if(!count)return toast('反映する文字がありません。');
+  if(visible&&!await promptUser('紙面にも訂正を反映しますか？','指定した行に白い背景と文字を重ねます。元の画像や図は PDF 内に残ります。機密情報の削除には使えません。',['キャンセル','反映する']))return;
+  const applied=await mutate('overlay',{ocrDrafts:layerDrafts(false)},state.page,()=>{
     ocr.applied=true;ocr.summary=null;
     state.auto=false;
     for(const r of ocr.pages.values()){
-      if(!turns[r.page])continue;
+      if(!r.turn||!r.lines.some(l=>canAddOCR(l)&&l.text.trim()))continue;
       const [nw,nh]=points(r.page);
       for(const l of r.lines){
         const [x,y,a,b]=l.bbox;
@@ -410,7 +427,7 @@ async function applyOCR(){
       r.turn=0;
     }
   });
-  if(applied&&ocr.applied)toast(lines.length+' 行を反映しました。Ctrl+F で検索、Ctrl+S で別名保存できます。');
+  if(applied&&ocr.applied)toast(count+' 行を反映しました。Ctrl+F で検索、Ctrl+S で別名保存できます。');
 }
 async function clearOCR(){
   let pageOnly=false;
@@ -420,8 +437,10 @@ async function clearOCR(){
   }
   if(!ocr.applied&&ocr.flat.some(l=>(!pageOnly||l.page===state.page)&&changed(l))
     &&!await promptUser('訂正を破棄しますか？','反映前の訂正もクリアされます。',['キャンセル','クリア']))return;
+  const cleared=pageOnly?[state.page]:[...ocr.pages.keys()];
   if(pageOnly){ocr.pages.delete(state.page);indexOCR()}else resetOCR();
-  showOCR();await render();
+  clearManualSearch(cleared);
+  showOCR();updateTabLabel(tab);await render();
   toast(state.doc.protected?'画面の認識結果をクリアしました。':'一覧をクリアしました。認識データはファイルを閉じるまで再利用できます。');
 }
 function linesText(rows){

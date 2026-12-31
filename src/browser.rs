@@ -67,6 +67,10 @@ fn source() -> String {
     let tests = concat!(
         include_str!("../tests/ui.js"),
         "\n",
+        include_str!("../tests/ocr-save.js"),
+        "\n",
+        include_str!("../tests/ocr-regressions.js"),
+        "\n",
         include_str!("../tests/print-only.js"),
         "\n",
         include_str!("../tests/performance.js"),
@@ -96,6 +100,7 @@ fn source() -> String {
         .replace("/*APP_JS*/", include_str!("../ui/app.js"))
         .replace("/*NAVIGATION_JS*/", include_str!("../ui/navigation.js"))
         .replace("/*OCR_JS*/", include_str!("../ui/ocr.js"))
+        .replace("/*OCR_SAVE_JS*/", include_str!("../ui/ocr-save.js"))
         .replace("/*BACKGROUND_JS*/", include_str!("../ui/background.js"))
         .replace("/*EDIT_JS*/", include_str!("../ui/edit.js"))
         .replace("/*OBJECTS_JS*/", include_str!("../ui/objects.js"))

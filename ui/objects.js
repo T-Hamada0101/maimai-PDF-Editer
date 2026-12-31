@@ -11,6 +11,13 @@ const pictures={mode:'image',epoch:-1,cache:new Map(),requests:new Map(),badges:
 const figureMode=()=>state.mode==='image'&&pictures.mode==='figure';
 const objectMode=()=>state.mode==='image'&&pictures.mode==='object';
 const regionMode=()=>figureMode()||objectMode();
+const manualRegion=()=>regionMode()&&edit.action==='region';
+// A figure's suggested box is adjustable. An inspected PDF object retains
+// its original geometry, so only a separately drawn box can be adjusted.
+const adjustableRegion=()=>figureMode()||manualRegion();
+function currentRegion(){
+  return adjustableRegion()?{manual:manualRegion(),box:edit.box?.slice()}:null;
+}
 
 function resetPictureModes(){
   // Cached bounds live only on this page and document revision.
@@ -87,11 +94,9 @@ async function changePictureMode(mode){
   if(pictures.mode===mode&&(edit.images||edit.loading))return;
   if(!await confirmEditLoss())return;
   if(edit.images){
-    edit.images.selected=edit.item?.id;
+    if(!manualRegion())edit.images.selected=edit.item?.id;
     edit.images.scope=edit.visibleOnly;
-    if(figureMode()){
-      edit.images.region={manual:edit.action==='region',box:edit.box?.slice()};
-    }
+    edit.images.region=currentRegion();
   }
   pictures.mode=mode;pictures.overlay=null;
   edit.items=[];edit.item=null;edit.box=null;edit.changed=false;edit.action='move';
@@ -138,7 +143,7 @@ function imageItems(){
   return items;
 }
 function selectPictureId(id,region){
-  const selected=imageItems().find(row=>row.id===id);
+  const selected=region?.manual?null:imageItems().find(row=>row.id===id);
   edit.item=selected||null;edit.box=region?.box?.slice()||selected?.bbox.slice()||null;
   edit.action=region?.manual?'region':'move';edit.changed=false;
   editTools();drawLayers();
@@ -147,15 +152,15 @@ async function changeImageScope(visibleOnly){
   if(edit.visibleOnly===visibleOnly||!edit.images||!await confirmEditLoss())return;
   edit.visibleOnly=visibleOnly;
   pictureBadge(pictures.mode,visibleOnly?edit.images.visible.length:edit.images.all.length);
-  selectPictureId(edit.item?.id);
+  selectPictureId(edit.item?.id,currentRegion());
 }
 function changeObjectFilter(kind){
   if(!objectMode()||!edit.images)return;
   pictures.filter=kind;
-  selectPictureId(edit.item?.id);
+  selectPictureId(edit.item?.id,currentRegion());
 }
 function pickedRegion(){
-  return figureMode()?edit.box:edit.item?.visible;
+  return adjustableRegion()?edit.box:edit.item?.visible;
 }
 function pictureTitle(row){
   return (row.kind?objectKinds[row.kind]:figureMode()?'図':'画像')+'　'+itemInfo(row);
@@ -170,9 +175,10 @@ function pictureControls(items){
   for(const [kind,mode] of Object.entries(pictureModes))on(mode.action,pictures.mode===kind);
   $('image').dataset.mode=pictures.mode;
   findButton('addImage').hidden=regionMode();
-  const manual=edit.action==='region';
+  const manual=manualRegion();
   const draw=findButton('drawFigure');
-  draw.hidden=!figureMode();
+  draw.hidden=!regionMode();
+  draw.title=manual?'範囲指定を終了します（Esc）':'紙面をドラッグしてコピー・OCR の範囲を指定します。';
   on('drawFigure',manual);
   off('drawFigure',!edit.images);
   $('objectFilter').hidden=!objectMode();
@@ -314,9 +320,9 @@ Object.assign(actions,{
   pickFigures:()=>changePictureMode('figure'),
   pickObjects:()=>changePictureMode('object'),
   drawFigure:()=>{
-    if(!figureMode()||!edit.images)return;
-    if(edit.action==='region')return selectPictureId(null);
-    edit.action='region';edit.item=null;edit.box=null;
-    editTools();drawLayers();
+    if(!regionMode()||!edit.images)return;
+    if(manualRegion())return selectPictureId(edit.images.selected);
+    edit.images.selected=edit.item?.id;
+    selectPictureId(null,{manual:true});
   }
 });

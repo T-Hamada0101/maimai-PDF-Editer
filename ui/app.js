@@ -228,6 +228,7 @@ function resetView(){
   updateFitButton();
 }
 function loadMeta(meta,page,reset=true,newFile=false,change=null){
+  if(newFile)reviewHistory.clear();
   state.doc=meta;state.epoch++;state.frame++;
   state.page=clamp(page,1,total());state.anchor=state.page;state.pages=new Set([state.page]);
   state.content=null;$('stage').replaceChildren();state.angles.clear();state.autoAngles.clear();
@@ -236,15 +237,15 @@ function loadMeta(meta,page,reset=true,newFile=false,change=null){
   drawThumbs(!!change);newIndex(newFile);
 }
 function unsaved(){
-  return !!state.doc&&!state.doc.printOnly&&(state.doc.dirty||ocrModified()||editModified());
+  return !!state.doc&&!state.doc.protected&&(state.doc.dirty||ocrModified()||editModified()||
+    ($('includeOCR').checked&&hasPendingOCR()));
 }
 async function confirmLoss(targets){
   if(state.cmd){toast('処理中です。終了後にもう一度操作してください。');return false}
-  const changed=targets.filter(t=>t.unsaved());
-  if(!changed.length)return true;
-  const files=changed.map(t=>t.state.doc.file).join('\n');
-  const answer=await promptUser('変更を破棄しますか？',files+'\n\n未保存の変更や反映前の訂正があります。保存するにはキャンセルして変更を反映し、別名で保存してください。',['キャンセル','変更を破棄']);
-  return answer===1;
+  for(const target of targets){
+    if(!await target.saveDocument(true,tab))return false;
+  }
+  return true;
 }
 async function openDoc(kind='open',files){
   // A cancelled picker or an unreadable PDF must leave the current tab intact.
@@ -263,6 +264,7 @@ async function openDoc(kind='open',files){
 }
 async function loadDocument(meta){
   clearJobUi();
+  excludedAuto.clear();$('includeOCR').checked=true;
   if(meta.printOnly)rememberControls();
   state.home=false;state.mode='read';state.drawer=false;state.auto=false;state.hand=true;state.last=meta.printOnly?'print':meta.protected?'ocr':'text';
   resetExport();
@@ -295,6 +297,7 @@ async function resumeView(){
   await render();
 }
 function clearDocument(){
+  excludedAuto.clear();reviewHistory.clear();
   state.epoch++;state.frame++;state.doc=null;state.home=true;state.content=null;
   state.autoAngles.clear();state.angles.clear();state.pages.clear();
   clearJobUi();
@@ -330,19 +333,25 @@ async function closeDoc(action='close',target=tab){
 }
 async function saveAs(){
   if(!editable())return;
-  if((hasPendingOCR()||editModified())&&!await promptUser('反映前の変更があります','反映前の認識結果や入力中の訂正は保存されません。現在の PDF を別名で保存しますか？',['キャンセル','保存に進む']))return;
-  const r=await busy('PDF を保存しています…',()=>request('save',{suggestion:stem()+'_編集'}));
-  if(!r)return;
-  state.doc=r.meta;title();await native('caption',{file:r.meta.file});toast('保存しました　'+r.output.name+'　'+readable(r.output.bytes));
+  return saveDocument(false,tab);
 }
 async function mutate(op,body={},page=state.page,commitOCR=null){
   if(!editable()&&!allowPrintChange(op,body))return false;
   if((op==='undo'||op==='redo')&&editModified()&&!await confirmEditLoss())return false;
-  if(!commitOCR&&ocrModified()&&!await promptUser('未反映の OCR 訂正があります','文書を変更すると認識結果がクリアされます。',['キャンセル','続行']))return false;
+  if(!commitOCR&&losesCorrections(op,body)&&!await promptUser('未反映の OCR 訂正があります','変更対象のページの認識結果と訂正がクリアされます。',['キャンセル','続行']))return false;
   const meta=await busy('変更を反映しています…',()=>request(op,body));
   if(!meta)return false;
+  const restore=meta.protected?[]:carryReview(op,meta,!!commitOCR,body);
+  delete meta.ocrOrigins;
   if(!commitOCR)resetOCR();
   loadMeta(meta,page,true,false,{op,body});
+  if(restore.length){
+    for(const item of restore){
+      item.key=recognitionKey(item.opts);
+      ocr.pages.set(item.page,item);
+    }
+    indexOCR();
+  }
   // Complete the draft transaction before input resumes or a render can fail.
   commitOCR?.();
   layout();refreshTools();
@@ -642,6 +651,7 @@ function popup(kind,anchor){
     ['open','PDF を開く…','folder','Ctrl+O'],['save','別名で保存…','save','Ctrl+S'],['print','印刷プレビュー','print','Ctrl+P'],
     ['closeFile','文書を閉じる','x','Ctrl+W'],null,
     ['options','表示設定','view'],['theme','ダークモード',document.documentElement.classList.contains('dark')?'check':'moon'],
+    ['askAutoOCR','自動OCRだけでも保存を確認',state.settings?.askAutoOCR?'check':'ocr'],
     ['help','操作ガイド','book','F1'],['about','バージョン情報','info'],null,['quit','終了','x','Alt+F4']
   ];
   if(!anchor?.offsetWidth)anchor=$('menuButton');
@@ -688,11 +698,12 @@ function* searchUnits(text){
   }
   if(last)yield last;
 }
+const maxSearchHits=1000;
 function findRange({text,folded},key){
   // No per-character offset table on the many pages without a match.
   const matches=[];
   if(!key)return matches;
-  for(let i=0;matches.length<1000;){
+  for(let i=0;matches.length<maxSearchHits;){
     i=folded.indexOf(key,i);if(i<0)break;
     matches.push({start:i,end:i+key.length});
     i+=key.length;
@@ -761,7 +772,7 @@ async function searchableText(job,page){
   const {text}=await request('content',{page,detail:false});
   if(job===searchJob)return indexText(page,text);
 }
-function searchPanel(job){
+function searchPanel(job,show){
   const results=$('results'),head=el('div','row');
   job.heading=el('strong','spring');
   const progress=job.progress=el('span','note');progress.id='searchProgress';
@@ -771,7 +782,7 @@ function searchPanel(job){
   }
   job.scroll=el('div','scroll');job.empty=el('div','noHit');
   results.replaceChildren(head,job.empty,job.scroll);
-  showResults(true);
+  showResults(show);
   positionResults();paintIndex();updateSearch(job);
 }
 function positionResults(){
@@ -802,7 +813,7 @@ function updateSearch(job){
   if(job!==searchJob)return;
   const count=state.hits.length;
   state.hitIndex=state.hits.indexOf(job.selected);
-  job.heading.textContent=(count===1000?'先頭の ':state.hitIndex>=0?(state.hitIndex+1)+' / ':'')+count+' 件';
+  job.heading.textContent=(count===maxSearchHits?'先頭の ':state.hitIndex>=0?(state.hitIndex+1)+' / ':'')+count+' 件';
   if(job.reading)job.progress.textContent='検索 '+job.page+' / '+total();
   else if(!background)job.progress.textContent='';
   job.empty.hidden=!!count;
@@ -818,12 +829,12 @@ function updateSearch(job){
   $('status').textContent=count?(state.hitIndex>=0?(state.hitIndex+1)+' / ':'')+count+' 件':job.reading?'検索中…':'0 件';
 }
 function addHits(job,hits){
-  if(job!==searchJob||!hits.length||state.hits.length>=1000)return;
+  if(job!==searchJob||!hits.length||state.hits.length>=maxSearchHits)return;
   const page=hits[0].page;
   // Keep the buttons themselves stable when another page finishes.
   let at=state.hits.findIndex(h=>h.page>page||h.page===page&&h.ocr&&!hits[0].ocr);
   if(at<0)at=state.hits.length;
-  const accepted=hits.slice(0,1000-state.hits.length);
+  const accepted=hits.slice(0,maxSearchHits-state.hits.length);
   const frag=document.createDocumentFragment();
   for(const hit of accepted){
     hit.serial=++matchSequence;
@@ -841,17 +852,47 @@ function addHits(job,hits){
   updateSearch(job);
   if(job.selected)positionResults();
 }
+function clearManualSearch(pages){
+  const job=searchJob;
+  if(!job||!background)return;
+  // A saved page contributes OCR hits only while its manual draft exists.
+  // Other pages remain searchable from the ordinary background index.
+  const cleared=new Set();
+  for(const page of pages)if(background.saved.has(page)&&job.checked.delete(page))cleared.add(page);
+  if(!cleared.size)return;
+  const removed=hit=>hit.ocr&&cleared.has(hit.page);
+  // At the cap the scan may have skipped later matches. Refill from the
+  // cached index without reopening the popup or jumping out of OCR mode.
+  if(state.hits.length===maxSearchHits&&state.hits.some(removed)){
+    run(()=>scanSearch(job.term));
+    return;
+  }
+  for(let i=state.hits.length-1;i>=0;i--){
+    const hit=state.hits[i];
+    if(!removed(hit))continue;
+    if(job.selected===hit)job.selected=null;
+    if(state.hit===hit)state.hit=null;
+    job.scroll.children[i].remove();
+    state.hits.splice(i,1);
+  }
+  updateSearch(job);positionResults();
+}
 async function extendSearch(page){
   const job=searchJob;
-  if(!job||!background||job.checked.has(page)||state.hits.length>=1000)return;
-  job.checked.add(page);
+  if(!job||!background||job.checked.has(page)||state.hits.length>=maxSearchHits)return;
+  const opts=recognitionOptions(page,model(),ocr.pages.get(page)?.region);
+  // Completed pages normally use only the PDF. A manual review may have
+  // found new locations. The worker filters out all native matches.
+  if(background.saved.has(page)&&!currentDraft(opts))return;
+  // Clearing and re-recognizing can start a second request for the same
+  // page before the first reply arrives. Only the latest may publish hits.
+  job.checked.set(page,opts);
   try{
-    const opts=recognitionOptions(page,model());
     const hits=await request('ocrFind',{...opts,term:job.term});
-    if(job!==searchJob)return;
+    if(job!==searchJob||job.checked.get(page)!==opts)return;
     if(hits)addHits(job,hits);else job.checked.delete(page);
   }catch(e){
-    if(job!==searchJob)return;
+    if(job!==searchJob||job.checked.get(page)!==opts)return;
     job.error=e.message;
   }
   updateSearch(job);
@@ -891,18 +932,22 @@ async function search(dir=1){
     if(state.hits.length)return showHit(state.hitIndex<0?(dir<0?-1:0):state.hitIndex+dir);
     return;
   }
+  return scanSearch(term,dir);
+}
+async function scanSearch(term,dir=0){
+  const show=dir!==0||!$('results').hidden;
   resetSearch();
   state.term=term;
-  const job=searchJob={term,reading:true,selected:null,error:'',checked:new Set(),page:0,
+  const job=searchJob={term,reading:true,selected:null,error:'',checked:new Map(),page:0,
     scan:++scanSequence,batch:new Map(),parallel:!state.doc.protected&&total()>=48&&state.doc.bytes<=96*1024*1024};
   const startPage=state.page,startMode=state.mode,rev=state.doc.rev;
-  const canJump=()=>!job.selected&&state.hits.length&&!$('results').hidden&&state.page===startPage&&state.mode===startMode&&usable()&&!state.cmd;
+  const canJump=()=>dir!==0&&!job.selected&&state.hits.length&&!$('results').hidden&&state.page===startPage&&state.mode===startMode&&usable()&&!state.cmd;
   const key=foldSearch(term);
-  searchPanel(job);
+  searchPanel(job,show);
   job.yieldAt=performance.now()+10;
   try{
     for(let page=1;page<=total();page++){
-      if(job!==searchJob||state.hits.length>=1000)break;
+      if(job!==searchJob||state.hits.length>=maxSearchHits)break;
       while(job===searchJob&&(!active()||state.cmd)){
         if(active())await sleep(50);
         else await new Promise(resolve=>{tab.wake=resolve});
@@ -1104,9 +1149,11 @@ function bindPointer(){
   function end(e){
     if(!dragging)return;
     const pick=dragging.kind==='ocr'&&ocr.selecting;
-    if(pick&&e?.type==='pointerup'&&layer()&&Math.hypot(e.clientX-dragging.x,e.clientY-dragging.y)>=4){
+    const region=dragging.kind==='edit'&&manualRegion();
+    if((pick||region)&&e?.type==='pointerup'&&layer()&&Math.hypot(e.clientX-dragging.x,e.clientY-dragging.y)>=4){
       dragging.moved=true;
-      moveOCRRegion(dragging.start,documentPoint(e));
+      if(pick)moveOCRRegion(dragging.start,documentPoint(e));
+      else dragEdit(dragging.action,documentPoint(e));
     }
     if(dragging.kind==='pane')scheduleRender(5);
     if(dragging.moved){ignoreClick=true;setTimeout(()=>{ignoreClick=false},0)}
@@ -1265,6 +1312,10 @@ function keys(e){
       return dispatch('closeSearch');
     }
     if(ocr.selecting){selectOCRRegion(false);return}
+    if(usable()&&manualRegion()){
+      if(dragging?.kind==='edit')dragging=null;
+      e.preventDefault();return dispatch('drawFigure');
+    }
     if(state.home&&state.doc)return dispatch('resume');
     if(usable())dispatch('read');return;
   }
@@ -1338,5 +1389,5 @@ async function start(){
   if(state.settings.startup)await run(()=>openDoc('startup'));
   if(typeof runChecks==='function')await runChecks();
 }
-Object.assign(tab,{state,prepare,start,run,dispatch,busyInfo,icons,toast,promptUser,openDoc,
+Object.assign(tab,{state,prepare,start,run,dispatch,busy,busyInfo,icons,toast,promptUser,openDoc,saveDocument,
   native:(...args)=>native(...args),loadDocument,unsaved,clearDocument,suspend,resumeView});

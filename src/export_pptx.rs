@@ -269,20 +269,22 @@ impl Metrics<'_> {
 fn type_shape(
     s: &mut String,
     frame: Frame,
-    line: &Line,
+    lines: &[&Line],
     id: usize,
     metrics: &Metrics,
 ) -> Result<()> {
+    let line = lines[0];
     let native = matches!(line.ink, Ink::Editable);
-    let (mut rect, em, space) = metrics.fit(line, native);
+    let (mut rect, _, _) = metrics.fit(line, native);
+    for next in &lines[1..] {
+        let (r, _, _) = metrics.fit(next, true);
+        rect[2] = rect[2].max(r[0] + r[2] - rect[0]);
+        rect[3] = rect[3].max(r[1] + r[3] - rect[1]);
+    }
     rect[0] = rect[0].clamp(0., frame.width);
     rect[1] = rect[1].clamp(0., frame.height);
     rect[2] = rect[2].min(frame.width - rect[0]);
     rect[3] = rect[3].min(frame.height - rect[1]);
-    let sz = (em * frame.scale * 100.).round().clamp(100., 400_000.) as i32;
-    let spc = (space * frame.scale * 100.)
-        .round()
-        .clamp(-400_000., 400_000.) as i32;
     let alpha = if native { "" } else { r#"<a:alpha val="0"/>"# };
     let kind = if native {
         "本文"
@@ -291,23 +293,106 @@ fn type_shape(
     } else {
         "検索用文字"
     };
-    let [r, g, b] = line.rgb;
+
     write!(
         s,
         r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{kind} {id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>"#
     )?;
     geometry(s, frame.coord(rect))?;
-    s.push_str(r#"<p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr marL="0" marR="0" indent="0" algn="l" fontAlgn="base"><a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft><a:buNone/></a:pPr>"#);
-    for (part, weight) in line.spans() {
-        let bold = u8::from(weight);
-        let content = escape(part);
+    s.push_str(r#"<p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"><a:noAutofit/></a:bodyPr><a:lstStyle/>"#);
+    for line in lines {
+        let [r, g, b] = line.rgb;
+        let (_, em, space) = metrics.fit(line, native);
+        let sz = (em * frame.scale * 100.).round().clamp(100., 400_000.) as i32;
+        let spc = (space * frame.scale * 100.)
+            .round()
+            .clamp(-400_000., 400_000.) as i32;
+        let spacing = if lines.len() > 1 {
+            let pt = ((lines[1].origin[1] - lines[0].origin[1]) * frame.scale * 100.)
+                .round()
+                .max(1.) as i64;
+            format!(r#"<a:spcPts val="{pt}"/>"#)
+        } else {
+            r#"<a:spcPct val="100000"/>"#.to_owned()
+        };
         write!(
             s,
-            r#"<a:r><a:rPr lang="ja-JP" altLang="en-US" sz="{sz}" b="{bold}" spc="{spc}" kern="400000" dirty="0"><a:solidFill><a:srgbClr val="{r:02X}{g:02X}{b:02X}">{alpha}</a:srgbClr></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Meiryo"/><a:cs typeface="Arial"/></a:rPr><a:t>{content}</a:t></a:r>"#
+            r#"<a:p><a:pPr marL="0" marR="0" indent="0" algn="l" fontAlgn="base"><a:lnSpc>{spacing}</a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft><a:buNone/></a:pPr>"#
         )?;
+        for (part, weight) in line.spans() {
+            let bold = u8::from(weight);
+            let content = escape(part);
+            write!(
+                s,
+                r#"<a:r><a:rPr lang="ja-JP" altLang="en-US" sz="{sz}" b="{bold}" spc="{spc}" kern="400000" dirty="0"><a:solidFill><a:srgbClr val="{r:02X}{g:02X}{b:02X}">{alpha}</a:srgbClr></a:solidFill><a:latin typeface="Arial"/><a:ea typeface="Meiryo"/><a:cs typeface="Arial"/></a:rPr><a:t>{content}</a:t></a:r>"#
+            )?;
+        }
+        s.push_str("</a:p>");
     }
-    s.push_str("</a:p></p:txBody></p:sp>");
+    s.push_str("</p:txBody></p:sp>");
     Ok(())
+}
+
+// Identity child coordinates keep all native shapes on the original slide grid.
+fn group(
+    s: &mut String,
+    id: &mut usize,
+    name: &str,
+    mut rect: [i64; 4],
+    lines: &[&Line],
+    frame: Frame,
+    metrics: &Metrics,
+) -> Result<()> {
+    for line in lines {
+        let [x, y, w, h] = frame.coord(metrics.fit(line, true).0);
+        let r = (rect[0] + rect[2]).max(x + w);
+        let b = (rect[1] + rect[3]).max(y + h);
+        rect[0] = rect[0].min(x);
+        rect[1] = rect[1].min(y);
+        rect[2] = r - rect[0];
+        rect[3] = b - rect[1];
+    }
+    let [x, y, w, h] = rect;
+    *id += 1;
+    let label = escape(name);
+    write!(
+        s,
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{id}" name="{label}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="{x}" y="{y}"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm></p:grpSpPr>"#
+    )?;
+    Ok(())
+}
+
+fn paragraph<'a>(page: &'a LayoutPage, used: &mut [bool], first: usize) -> Vec<&'a Line> {
+    let line = &page.lines[first];
+    used[first] = true;
+    let mut result = vec![line];
+    if page.panels == 0 || !matches!(line.ink, Ink::Editable) {
+        return result;
+    }
+    let mut step = None;
+    for (i, next) in page.lines.iter().enumerate().skip(first + 1).take(128) {
+        let dy = next.origin[1] - result.last().unwrap().origin[1];
+        if dy > line.em * 1.65 {
+            break;
+        }
+        if used[i]
+            || dy < line.em * 0.75
+            || !matches!(next.ink, Ink::Editable)
+            || (line.origin[0] - next.origin[0]).abs() > line.em * 0.35
+            || (line.em - next.em).abs() > 0.4
+            || line.rgb != next.rgb
+            || step.is_some_and(|d: f32| (d - dy).abs() > 0.8)
+        {
+            continue;
+        }
+        result.push(next);
+        used[i] = true;
+        step = Some(dy);
+        if result.len() == 12 {
+            break;
+        }
+    }
+    result
 }
 
 fn slide(
@@ -329,6 +414,10 @@ fn slide(
     )?;
     let mut s = format!(r#"<p:sld {NS}><p:cSld name="原稿 {n} ページ">"#);
     let mut id = 1;
+    let mut used = vec![false; page.lines.len()];
+    for &i in page.labels.iter().flatten() {
+        used[i] = true
+    }
     for (j, tile) in std::iter::once(&page.background)
         .chain(&page.figures)
         .enumerate()
@@ -348,7 +437,74 @@ fn slide(
             }
             s.push_str(GROUP);
         }
+        let rect = frame.picture(tile, page.grid);
+        let labels: Vec<_> = j
+            .checked_sub(1)
+            .and_then(|i| page.labels.get(i))
+            .into_iter()
+            .flatten()
+            .map(|&i| &page.lines[i])
+            .collect();
+        let mut caption = Vec::new();
+        let mut heading = None;
+        if j > page.panels
+            && let Some(&(i, k)) = page.badges.get(j - page.panels - 1)
+        {
+            let title = &page.lines[i];
+            used[i] = true;
+            heading = Some(title);
+            caption = paragraph(page, &mut used, k);
+            let mut content = caption.clone();
+            content.push(title);
+            group(&mut s, &mut id, &title.text, rect, &content, frame, metrics)?;
+        }
+        if j > 0 && j <= page.panels {
+            let [x, _, r, b] = tile.rect;
+            let l = x as f32 * page.points[0] / page.grid[0] as f32;
+            let right = r as f32 * page.points[0] / page.grid[0] as f32;
+            let bottom = b as f32 * page.points[1] / page.grid[1] as f32;
+            if let Some((i, line)) = page.lines.iter().enumerate().find(|(i, t)| {
+                !used[*i]
+                    && matches!(t.ink, Ink::Editable)
+                    && t.text
+                        .chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .take(2)
+                        .count()
+                        == 2
+                    && t.bounds[0] >= l - 5.
+                    && t.bounds[2] <= right + 5.
+                    && t.bounds[1] >= bottom - 1.
+                    && t.bounds[1] - bottom < t.em * 1.6
+            }) {
+                caption = paragraph(page, &mut used, i);
+                let title: String = line.text.chars().take(25).collect();
+                let mut members = caption.clone();
+                members.extend_from_slice(&labels);
+                group(
+                    &mut s,
+                    &mut id,
+                    &format!("図 {j:02} ｜ {title}"),
+                    rect,
+                    &members,
+                    frame,
+                    metrics,
+                )?;
+            }
+        }
         id += 1;
+        if caption.is_empty() && !labels.is_empty() {
+            group(
+                &mut s,
+                &mut id,
+                &format!("図 {j} ・注記"),
+                rect,
+                &labels,
+                frame,
+                metrics,
+            )?;
+            id += 1;
+        }
         let name = if j == 0 {
             format!("原稿 {n} ページ 背景")
         } else {
@@ -360,13 +516,31 @@ fn slide(
         )?;
         geometry(&mut s, frame.picture(tile, page.grid))?;
         s.push_str("</p:pic>");
+        for &label in &labels {
+            id += 1;
+            type_shape(&mut s, frame, &[label], id, metrics)?;
+        }
+        if let Some(title) = heading {
+            id += 1;
+            type_shape(&mut s, frame, &[title], id, metrics)?;
+        }
+        if !caption.is_empty() {
+            id += 1;
+            type_shape(&mut s, frame, &caption, id, metrics)?;
+        }
+        if !caption.is_empty() || !labels.is_empty() {
+            s.push_str("</p:grpSp>");
+        }
     }
-    for line in &page.lines {
-        // Labels are part of their picture and must move with it. Do not
-        // cover the picture with independently selectable invisible labels.
+    for (i, line) in page.lines.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        // Picture labels have already been emitted inside their groups.
         if matches!(line.ink, Ink::Editable) || line.ocr || layers == Layers::Facsimile {
             id += 1;
-            type_shape(&mut s, frame, line, id, metrics)?;
+            let block = paragraph(page, &mut used, i);
+            type_shape(&mut s, frame, &block, id, metrics)?;
         }
     }
     write!(s, "</p:spTree></p:cSld>{COLORS}</p:sld>")?;

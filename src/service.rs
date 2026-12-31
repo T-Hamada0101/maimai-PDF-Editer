@@ -434,6 +434,9 @@ impl Session {
             return Ok(json!(ticket));
         }
         r.body["op"] = json!(r.op);
+        if r.op == "ocrPlan" {
+            r.body["ticket"] = json!(r.id);
+        }
         match r.op.as_str() {
             "plan" => {
                 ensure!(
@@ -513,7 +516,7 @@ impl Session {
                     );
                 }
             }
-            "ocrPrime" | "ocrStatus" | "ocrFind" => ensure!(
+            "ocrPrime" | "ocrStatus" | "ocrFind" | "ocrPlan" | "cancelOcrSave" => ensure!(
                 writable && self.meta["extract"] == true,
                 "このPDFでは自動OCRや認識結果の検索はできません。"
             ),
@@ -542,16 +545,23 @@ impl Session {
             "imageCopy" | "areaCopy" => {
                 let w = serde_json::from_value(info["w"].clone())?;
                 let h = serde_json::from_value(info["h"].clone())?;
+                // Exercise real PDF rendering without replacing the user's clipboard.
+                #[cfg(feature = "ui-test")]
+                if std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("artwork-catalog") {
+                    ensure!(data.len() == w as usize * h as usize * 4, "invalid bitmap");
+                    return Ok(info);
+                }
                 crate::dialogs::copy_image(ui.target as _, w, h, &data)?;
                 Ok(json!(true))
             }
-            "content" | "editBounds" | "ocr" | "ocrPrime" | "ocrStatus" | "ocrFind" | "angle"
-            | "imageBoxes" | "figureBoxes" | "objectBoxes" => Ok(info),
+            "content" | "editBounds" | "ocr" | "ocrPrime" | "ocrStatus" | "ocrFind" | "ocrPlan"
+            | "cancelOcrSave" | "angle" | "imageBoxes" | "figureBoxes" | "objectBoxes" => Ok(info),
             "export" => Ok(json!({"output":write(r.output()?,&data)?,"report":info})),
             "save" => {
                 let file = r.output()?;
                 let output = write(file, &data)?;
-                let (meta, _) = worker.request(json!({"op":"saved"}), &[])?;
+                let (meta, _) =
+                    worker.request(json!({"op":"saved","ocrTicket":info["ocrTicket"]}), &[])?;
                 self.file = name(file.path());
                 Ok(json!({"output":output,"meta":self.update(meta)?}))
             }

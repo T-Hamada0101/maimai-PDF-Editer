@@ -209,6 +209,35 @@ impl Host {
 
     fn dialog(&self, r: &mut Request, kind: &str) -> Result<bool> {
         #[cfg(feature = "ui-test")]
+        if std::env::var("PDF_EDITOR_TEST_CASE")
+            .is_ok_and(|name| name == "ocr-save" || name.starts_with("ocr-check-"))
+        {
+            // No JS-supplied paths. Keep all outputs in a fresh test profile.
+            let dir = crate::config::profile();
+            let partial = dir.join("partial.pdf");
+            let full = dir.join("full.pdf");
+            if kind == "pdf" && r.op == "save" {
+                if r.body["testCancel"] == true {
+                    return Ok(false);
+                }
+                let file = if r.body["testFail"] == true {
+                    dir.join("missing").join("failed.pdf")
+                } else if r.body["testPlain"] == true {
+                    dir.join("plain.pdf")
+                } else if partial.exists() {
+                    full
+                } else {
+                    partial
+                };
+                r.output = Some(crate::output::Output::new(file));
+                return Ok(true);
+            }
+            if kind == "open" && r.op == "open" {
+                r.files = vec![if full.exists() { full } else { partial }];
+                return Ok(true);
+            }
+        }
+        #[cfg(feature = "ui-test")]
         if kind == "open"
             && r.op == "open"
             && (crate::checks::print_test()
@@ -301,7 +330,24 @@ impl Host {
                 }
                 data["engine"] = json!("PDFium 8196  /  reader-ocr 1.5.17");
                 data["sharedPreview"] = json!(self.browser.shared_preview());
+                data["askAutoOCR"] = json!(
+                    std::fs::read(crate::config::profile().join("ocr-save-prompt.txt"))
+                        .as_deref()
+                        .ok()
+                        != Some(b"off")
+                );
                 return Ok(Some(data));
+            }
+            "askAutoOCR" => {
+                let ask = r.body["enabled"]
+                    .as_bool()
+                    .context("確認設定が不正です。")?;
+                std::fs::write(
+                    crate::config::profile().join("ocr-save-prompt.txt"),
+                    if ask { "on" } else { "off" },
+                )
+                .context("自動OCRの確認設定を保存できません。")?;
+                return Ok(yes);
             }
             "startup" => {
                 let Some(service) = self.startup.take() else {

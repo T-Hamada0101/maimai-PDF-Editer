@@ -247,7 +247,9 @@ details .row,details .fields,details .even{margin:7px 0}
 .item span:nth-child(2){text-overflow:ellipsis;overflow:hidden;font-size:13px}
 .item.changed span:nth-child(2){color:var(--accent);font-weight:600}
 #ocr .item.otherPage:not(.selected){opacity:.57}
-#ocr .item.existing span:nth-child(2)::before{content:'既存';display:inline-block;vertical-align:1px;font-size:10px;line-height:1.55;padding:0 4px;border-radius:3px;margin-right:6px;background:var(--head);color:var(--muted)}
+#ocr .item.existing span:nth-child(2)::before{content:attr(data-kind);display:inline-block;vertical-align:1px;font-size:10px;line-height:1.55;padding:0 4px;border-radius:3px;margin-right:6px;background:var(--head);color:var(--muted)}
+#ocr .item.pdfText span:nth-child(2)::before{color:var(--accent);background:var(--hi);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 32%,transparent)}
+#ocr .pdfTextKey{display:inline-block;color:var(--accent);margin-left:1em}
 .dots{display:flex;gap:8px;align-items:center;white-space:nowrap}
 .dot:before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;background:var(--tone)}
 .item.low span:last-child{color:var(--warn);font-weight:600}
@@ -255,6 +257,11 @@ details .row,details .fields,details .even{margin:7px 0}
 .ok{--tone:var(--ok)}.low{--tone:var(--warn)}.veryLow{--tone:var(--bad)}.unknown{--tone:var(--unknown)}
 #ocr textarea{height:58px}
 #ocr.reviewOnly .ocrWrite{display:none}
+#ocr .ocrOptions{flex-wrap:wrap;justify-content:space-between;gap:4px 8px;font-size:12px}
+dialog:has(.saveSummary){width:min(490px,94vw)}
+.saveSummary .saveFile{font-weight:600;margin-bottom:10px;overflow-wrap:anywhere}
+.saveSummary .saveCount{background:var(--head);padding:9px 12px;margin-bottom:10px;border-radius:5px;font-variant-numeric:tabular-nums}
+.saveSummary label{font-size:12px;color:var(--muted);margin-top:12px;white-space:normal}
 #ocrReviewNotice{font-size:12px;color:var(--accent2);background:var(--hi);border-radius:4px;padding:6px 9px}
 #ocr .reviewBitmap{display:block;height:22px;width:auto;max-width:none;pointer-events:none;-webkit-user-drag:none}
 :root.dark #ocr .reviewBitmap{filter:invert(1)}
@@ -269,6 +276,8 @@ details .row,details .fields,details .even{margin:7px 0}
 #drawer .list.objects{max-height:300px;min-height:66px;flex:1 1 auto;overflow:auto;display:block}
 .objects .item{grid-template-columns:38px minmax(0,1fr) auto}
 .markBox,.hit{position:absolute;min-width:2px;min-height:2px;cursor:pointer;border:1px dashed color-mix(in srgb,var(--tone) 58%,transparent);padding:0;border-radius:1px;background:transparent}
+.ocrMark.ok:not(.selected){border:0;outline:1px dashed color-mix(in srgb,var(--tone) 82%,transparent)}
+.ocrMark.ok:not(.selected,.grouped,:hover){background:color-mix(in srgb,var(--tone) 3%,transparent)}
 .markBox.low,.markBox.veryLow,.markBox.selected{border:2px solid var(--tone)}
 .markBox:hover,.markBox.selected,.markBox.grouped{background:color-mix(in srgb,var(--tone) 11%,transparent)}
 .markBox.selected{z-index:2}
@@ -277,12 +286,13 @@ details .row,details .fields,details .even{margin:7px 0}
 /* The interactive rectangle stays at the PDF coordinates. Draw its stroke
    on the outside so short lines and small type remain legible. */
 .layers.textEditLayer{overflow:clip;overflow-clip-margin:7px;isolation:isolate}
-.markBox.textMark{--tone:#005ed2;border:0;background:transparent}
-.textMark::before{content:"";position:absolute;inset:-1px -2px;border:1px solid #0876e3bd;border-radius:2px;box-shadow:0 0 0 .7px #fff9;background:#0078ff0c;pointer-events:none}
+.markBox:is(.textMark,.pdfText){--tone:#005ed2;border:0;background:transparent}
+.markBox:is(.textMark,.pdfText)::before{content:"";position:absolute;inset:-1px -2px;border:1px solid #0876e3bd;border-radius:2px;box-shadow:0 0 0 .7px #fff9;background:#0078ff0c;pointer-events:none}
+.ocrMark.pdfText.grouped:not(.selected){background:#1581ff20}
 .textMark.compact::before{inset:-1px;border-inline-color:#0876e356;border-radius:1px;box-shadow:none}
-.textMark:not(.selected):is(:hover,.preview){z-index:1}
-.textMark:is(:hover,.preview)::before{inset:-2px;border:1px solid #0069df;box-shadow:0 0 0 1px #fffd;background:#1581ff20}
-.textMark.selected::before{inset:-3px;border:2px solid var(--tone);box-shadow:0 0 0 1px #fffe;background:transparent}
+.markBox:is(.textMark,.pdfText):not(.selected):is(:hover,.preview){z-index:1}
+.markBox:is(.textMark,.pdfText):is(:hover,.preview)::before{inset:-2px;border:1px solid #0069df;box-shadow:0 0 0 1px #fffd;background:#1581ff20}
+.markBox:is(.textMark,.pdfText).selected::before{inset:-3px;border:2px solid var(--tone);box-shadow:0 0 0 1px #fffe;background:transparent}
 .textMark.selected.move{cursor:move}
 .textMark.selected .handle{width:7px;height:7px;border-radius:50%;box-shadow:0 0 0 1px #fffffff0}
 .textMark.selected .handle::before{content:"";position:absolute;inset:-2px}
@@ -326,7 +336,7 @@ details .row,details .fields,details .even{margin:7px 0}
 #drawer :is(#imageList,#textList,#ocrTable) .objectRows .item{position:absolute;left:0;height:34px;min-height:34px;font-variant-numeric:tabular-nums}
 #imageList .objectRows .item{grid-template-columns:44px minmax(0,1fr) auto;padding:0 7px;border-left:3px solid var(--kind)}
 .objectMap{display:block;position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
-.pictureLayer .objectMap+.picMark.selected{--tone:#0056bf;outline:1px solid #fff}
+.pictureLayer.objectLayer .picMark.selected{--tone:#0056bf;outline:1px solid #fff}
 .pictureLayer.figureLayer .markBox.picMark{--tone:#007c72;border-color:var(--tone)}
 .pictureLayer.figureLayer .markBox.picMark.selected{background:#0d99880c}
 #image[data-mode=figure]{--picture-accent:var(--ok)}

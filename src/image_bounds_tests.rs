@@ -7,15 +7,19 @@ fn fixture(props: &str, page: &str, form: &str, inner: &str, matrix: &str) -> Re
     fn stream(params: &str, s: &str) -> String {
         format!("<< {params} /Length {} >>\nstream\n{s}\nendstream", s.len())
     }
+    let text = "/Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
+                /ExtGState << /Clear << /ca 0 /CA 0 >> /Stroke << /ca 0 /CA 1 >> >>";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] {props} /Resources << /XObject << /F 5 0 R /Im 6 0 R >> >> /Contents 4 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] {props} /Resources << {text} /XObject << /F 5 0 R /Im 6 0 R >> >> /Contents 4 0 R >>"
         ),
         stream("", page),
         stream(
-            "/Type /XObject /Subtype /Form /BBox [0 0 120 140] /Resources << /XObject << /Im 6 0 R /G 7 0 R >> >>",
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 120 140] /Resources << {text} /XObject << /Im 6 0 R /G 7 0 R >> >>"
+            ),
             form,
         ),
         stream(
@@ -64,6 +68,47 @@ fn change(doc: &Document, id: i32, action: &str, bbox: BoxPt) -> Result<Document
     )?;
     Document::from_bytes(bytes)
 }
+#[test]
+fn ocr_review_distinguishes_painted_text_without_changing_coverage() -> Result<()> {
+    let doc = fixture(
+        "",
+        "q BT /T 18 Tf 10 360 Td (A) Tj ET Q
+         q BT /T 18 Tf 3 Tr 10 320 Td (B) Tj ET Q
+         q /Clear gs BT /T 18 Tf 10 280 Td (C) Tj ET Q
+         q /Stroke gs BT /T 18 Tf 1 Tr 10 240 Td (D) Tj ET Q
+         q /Stroke gs BT /T 18 Tf 2 Tr 10 200 Td (E) Tj ET Q
+         q /Clear gs BT /T 18 Tf 2 Tr 10 160 Td (F) Tj ET Q
+         q /F Do Q",
+        "BT /T 18 Tf 10 90 Td (G) Tj ET",
+        "",
+        "",
+    )?;
+    let review = doc.review_areas(1)?;
+    let save = doc.searchable_areas(1)?;
+    assert_eq!(review.len(), save.len());
+    for (a, b) in review.iter().zip(save) {
+        assert_eq!(a.bbox, b.bbox);
+        assert_eq!(a.glyph, b.glyph);
+        assert!(b.paint.is_none());
+    }
+    for (ch, expected) in "ABCDEFG"
+        .chars()
+        .zip([true, false, false, true, true, false, true])
+    {
+        let area = review
+            .iter()
+            .find(|a| a.glyph.is_some_and(|(c, _)| c == ch))
+            .unwrap();
+        let paint = if expected {
+            TextPaint::Visible
+        } else {
+            TextPaint::Invisible
+        };
+        assert_eq!(area.paint, Some(paint), "{ch}");
+    }
+    Ok(())
+}
+
 #[test]
 fn clipped_picture_inside_translated_form_uses_visible_coordinates() -> Result<()> {
     // Export omits the background. The editor keeps both placements.

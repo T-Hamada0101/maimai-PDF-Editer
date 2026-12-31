@@ -1,6 +1,8 @@
 // Editing tools. Object bounds are display points from the top left.
 const edit={items:[],item:null,action:'change',box:null,changed:false,images:null,loading:null,visibleOnly:false};
 function resetEdit(){
+  // A page or mode change can occur before the user releases the mouse.
+  if(dragging?.kind==='edit')dragging=null;
   edit.items=[];edit.item=null;edit.box=null;edit.changed=false;edit.styleChanged=false;
   edit.images=null;edit.loading=null;
   edit.text=null;edit.list=null;edit.overlay=null;
@@ -117,7 +119,7 @@ function initEdit(){
     for(const [i,name] of ['左','上','幅','高さ'].entries()){
       const label=el('label','',name),b=el('input');b.type='number';b.min=0;b.step=.5;
       b.oninput=()=>{
-        if(b.readOnly||figureMode())return;
+        if(b.readOnly||adjustableRegion())return;
         if(!Number.isFinite(b.valueAsNumber)||i>=2&&b.valueAsNumber<=0){off('applyObj',true);return}
         updateBox(mode,i,b.valueAsNumber);
       };
@@ -166,7 +168,7 @@ function updateEditChanged(){
   const before=edit.changed;
   const text=state.mode==='text'&&(edit.styleChanged||$('objectText').value!==(edit.item?.text||''));
   const moved=edit.box?.some((v,i)=>!edit.item||Math.abs(v-edit.item.bbox[i])>1e-6);
-  edit.changed=!figureMode()&&!!(text||moved);
+  edit.changed=!regionMode()&&!!(text||moved);
   if(before!==edit.changed)updateTabLabel(tab);
 }
 
@@ -264,7 +266,7 @@ function showEditList(list,items,txt,pageSize,initial){
   if(!items.length){
     edit.list=null;list.onscroll=null;list.onkeydown=null;
     list.replaceChildren(el('div','empty',txt?(state.content?'対象の文字がありません。':'文字を読み込んでいます…'):!edit.images?'対象を検出しています…':
-      figureMode()?'図の候補がありません。「範囲を指定」で囲めます。':objectMode()?'対象のオブジェクトがありません。':
+      figureMode()?'図の候補がありません。「範囲を指定」で囲めます。':objectMode()?'対象のオブジェクトがありません。「範囲を指定」で囲めます。':
       edit.images.all.length?'表示範囲内に画像がありません。':'このページに埋め込み画像はありません。'));
     return;
   }
@@ -353,7 +355,7 @@ function editTools(){
     if(searching)return;
   }
   const items=edit.items=txt?textItems():imageItems();
-  const manual=figureMode()&&edit.action==='region';
+  const manual=manualRegion();
   const pageSize=txt&&state.doc?points():null;
   const initial=!edit.item&&!adding&&!manual&&items.length>0;
   if(initial){
@@ -367,7 +369,7 @@ function editTools(){
     txt&&printOnly()&&!state.doc.extract?'コピーが制限されています。青い枠を選び、置き換える文字を入力してください。':
     txt&&edit.item&&!textOnPage(edit.item.bbox,pageSize)?'この文字はページの表示範囲外にあります。':
     txt?'青い枠または一覧から変更する文字を選択します。':
-    manual?'紙面をドラッグしてコピー・OCR の範囲を囲みます。':
+    manual?'紙面をドラッグして範囲を囲みます。枠と四隅で調整し、Esc で範囲指定を終了します。':
     figureMode()?'線画と周囲の文字をまとめた候補です。枠を動かし、四隅で範囲を調整できます。':
     objectMode()&&edit.item&&!edit.item.visible?'表示外または透明のオブジェクトです。位置とサイズのみ確認できます。':
     objectMode()?'重なった枠はクリックで順に選択できます。コピーと OCR は枠内の紙面が対象です。':
@@ -402,12 +404,13 @@ function updateObjectApply(){
   const txt=state.mode==='text';
   if(!txt&&state.mode!=='image')return;
   const box=edit.box;
+  const adjustable=adjustableRegion();
   const inputs=all('input',$(state.mode+'Geometry'));
   const dims=box?[box[0],box[1],box[2]-box[0],box[3]-box[1]]:[];
   inputs.forEach((b,i)=>{
-    b.readOnly=!!edit.item?.locked&&!figureMode();
+    b.readOnly=!!edit.item?.locked&&!adjustable;
     b.disabled=edit.action==='delete'||(!edit.item&&edit.action!=='add'&&!box);
-    if(document.activeElement!==b)b.value=box?Number(dims[i].toFixed(objectMode()?3:1)):'';
+    if(document.activeElement!==b)b.value=box?Number(dims[i].toFixed(objectMode()&&!adjustable?3:1)):'';
   });
   const locked=regionMode()||!!edit.item?.locked;
   // Match the worker's one-point tolerance for existing PDF coordinates.
@@ -416,15 +419,15 @@ function updateObjectApply(){
     box[2]>w+1||box[3]>h+1||dims[2]<.2||dims[3]<.2*(txt?$('objectText').value.split('\n').length:1));
   $(state.mode+'BoundsWarning').hidden=!invalid||!edit.changed&&edit.action!=='replace';
   if(!txt){
-    $('imageBoxTitle').textContent=figureMode()?'コピー・OCR の範囲':objectMode()?'位置とサイズ':locked?'画像の位置とサイズ':'配置する範囲';
-    if(figureMode()){
+    $('imageBoxTitle').textContent=adjustable?'コピー・OCR の範囲':objectMode()?'位置とサイズ':locked?'画像の位置とサイズ':'配置する範囲';
+    if(adjustable){
       off('copyObj',!box);off('ocrImageArea',!box);
     }
   }
   const clear=$(state.mode+'Form').querySelector('[data-act=clearBox]');
-  clear.hidden=locked&&!figureMode();
+  clear.hidden=locked&&!adjustable;
   clear.textContent=figureMode()&&edit.item?'自動枠に戻す':'範囲をクリア';
-  clear.disabled=figureMode()&&(!box||box.every((v,i)=>v===edit.item?.bbox[i]));
+  clear.disabled=adjustable&&(!box||box.every((v,i)=>v===edit.item?.bbox[i]));
   $(state.mode+'Form').querySelector('[data-act=applyObj]').hidden=locked;
   off('applyObj',locked||!box||invalid||(!edit.item&&edit.action!=='add')||txt&&!edit.changed||
     (!txt&&edit.action==='move'&&!edit.changed)||(txt&&(edit.action==='add'||!state.doc.extract)&&!$('objectText').value.trim()));
@@ -456,8 +459,9 @@ async function objectAction(act,note=false){
   editTools();drawLayers();
 }
 function updateBox(mode,i,value){
-  if(mode!==state.mode||objectMode()||edit.item?.locked&&!figureMode())return;
-  if(!Number.isFinite(value)||!figureMode()&&i>=2&&value<=0){
+  const adjustable=adjustableRegion();
+  if(mode!==state.mode||!adjustable&&(objectMode()||edit.item?.locked))return;
+  if(!Number.isFinite(value)||!adjustable&&i>=2&&value<=0){
     const field=all('input',$(mode+'Geometry'))[i];
     field.blur();updateObjectApply();
     toast(i<2?'位置を数値で指定してください。':'幅と高さは 0 より大きい値を指定してください。');
@@ -466,7 +470,7 @@ function updateBox(mode,i,value){
   const [w,h]=points(),[x,y,a,b]=edit.box||[20,20,w*.5,h*.2];
   const fields=[x,y,a-x,b-y];
   fields[i]=value;
-  if(figureMode()){
+  if(adjustable){
     const axis=i%2,limit=axis?h:w;
     fields[i]=i<2?clamp(value,0,limit-fields[i+2]):clamp(value,Math.min(1,limit-fields[axis]),limit-fields[axis]);
     all('input',$('imageGeometry'))[i].value=Number(fields[i].toFixed(1));
@@ -510,7 +514,12 @@ function drawEdit(area){
   if(txt&&!edit.items.length&&!edit.item)editTools();
   if(edit.action==='replaceAll')return;
   if(figureMode())area.classList.add('figureLayer');
-  if(objectMode())drawObjects(area);
+  if(objectMode()){
+    area.classList.add('objectLayer');
+    // Keep dense object outlines and their click targets out of the way
+    // while drawing. The cached canvas returns on leaving manual selection.
+    if(!manualRegion())drawObjects(area);
+  }
   function mark(row,rect,i,active,node){
     if(txt&&!textOnPage(rect,pageSize)){node?.remove();return}
     if(!node){node=el('div');area.append(node)}
@@ -564,7 +573,7 @@ function drawEdit(area){
   }
   let current,index,selection,original,position,sample;
   function update(){
-    area.classList.toggle('selectArea',edit.action==='add'||edit.action==='region'&&!edit.box);
+    area.classList.toggle('selectArea',edit.action==='add'||manualRegion()&&(!edit.box||objectMode()));
     if(current!==edit.item||position!==edit.box){
       original?.remove();original=null;
       if(current!==edit.item){
@@ -606,7 +615,7 @@ function editGesture(e){
     const corner=e.target.dataset.corner;
     return {start:documentPoint(e),box:edit.box.slice(),mode:corner==null?'move':'resize',corner:Number(corner)};
   }
-  if(edit.action==='add'||figureMode()&&edit.action==='region')return {start:documentPoint(e),mode:'new'};
+  if(edit.action==='add'||manualRegion())return {start:documentPoint(e),mode:'new'};
   return null;
 }
 function dragEdit(action,[u,v]){

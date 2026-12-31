@@ -466,6 +466,7 @@ pub fn check(file: &str, folder: &Path) -> Result<()> {
     ensure!(w.request(full.clone(), &[]).is_err());
     w.request(json!({"op":"load"}), &source)?;
     ensure!(w.request(full, &[])?.0["cached"] == false);
+    check_saved_layer(&mut w, &source)?;
     println!(
         "PASS OCR reuse on page move and undo, invalidation on visible edit, reload and close"
     );
@@ -479,6 +480,99 @@ fn saved(w: &mut Worker, folder: &Path, name: &str) -> Result<Vec<u8>> {
     std::fs::write(folder.join(name), &pdf)?;
     Ok(pdf)
 }
+fn check_saved_layer(w: &mut Worker, source: &[u8]) -> Result<()> {
+    // Reuse the existing first-page mixed-v1 recognition. Cancelling after
+    // PDF generation must preserve both the original bytes and the history.
+    let one = json!({"page":1,"model":"mixed-v1","orient":true});
+    let plan = json!({"op":"ocrPlan","ticket":60,"drafts":[one]});
+    let save = json!({"op":"save","ocrTicket":60});
+    let summary = w.request(plan.clone(), &[])?.0;
+    ensure!(
+        summary["pages"] == 1
+            && summary["complete"] == 1
+            && summary["lines"].as_u64().unwrap() > 20
+    );
+    let mut omitted = plan.clone();
+    omitted["drafts"][0]["edits"] = json!({"0":{"text":""}});
+    let partial = w.request(omitted, &[])?.0;
+    ensure!(partial["complete"] == 0 && partial["lines"].as_u64().unwrap() + 1 == summary["lines"]);
+    w.request(plan.clone(), &[])?;
+    w.request(save.clone(), &[])?;
+    w.request(json!({"op":"cancelOcrSave","ticket":60}), &[])?;
+    ensure!(w.request(save.clone(), &[]).is_err());
+    ensure!(w.request(json!({"op":"save"}), &[])?.1 == source);
+    w.request(plan.clone(), &[])?;
+    let saved = w.request(save, &[])?.1;
+    let meta = w.request(json!({"op":"saved","ocrTicket":60}), &[])?.0;
+    ensure!(meta["dirty"] == false && meta["undo"] == true && meta["ocrSaved"] == json!([1]));
+    ensure!(w.request(json!({"op":"undo"}), &[])?.0["ocrSaved"] == json!([]));
+    ensure!(w.request(json!({"op":"redo"}), &[])?.0["ocrSaved"] == json!([1]));
+    let reopened = w.request(json!({"op":"load"}), &saved)?.0;
+    ensure!(reopened["ocrSaved"] == json!([1]));
+    ensure!(w.request(json!({"op":"ocrPrime","page":1}), &[])?.0["status"] == "saved");
+    ensure!(w.request(json!({"op":"ocrStatus"}), &[])?.0["bytes"] == 0);
+    ensure!(w.request(plan.clone(), &[]).is_err(), "no OCR at save time");
+    let read = json!({"op":"ocr","page":1,"model":"mixed-v1","review":true});
+    let reviewed = w.request(read, &[])?.0;
+    ensure!(
+        reviewed["cached"] == false
+            && reviewed["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|l| l["existing"] == true)
+    );
+    ensure!(w.request(plan, &[])?.0["lines"] == 0);
+    let meta = page_op(w, "move", json!({"pages":[1],"at":3}), &[])?;
+    ensure!(meta["ocrSaved"] == json!([3]));
+    let extracted = w
+        .request(json!({"op":"pages","action":"extract","pages":[2,3]}), &[])?
+        .1;
+    let meta = page_op(w, "insert", json!({"pages":[1],"at":1}), &extracted)?;
+    ensure!(meta["ocrSaved"] == json!([3, 5]));
+    let moved = w.request(json!({"op":"save"}), &[])?.1;
+    ensure!(w.request(json!({"op":"load"}), &moved)?.0["ocrSaved"] == json!([3, 5]));
+    for page in [3, 5] {
+        let text = w
+            .request(json!({"op":"content","page":page,"detail":false}), &[])?
+            .0;
+        ensure!(text["text"].as_str().unwrap().contains("取扱説明書"));
+    }
+    let png = w
+        .request(json!({"op":"render","page":1,"edge":128}), &[])?
+        .1;
+    let meta = w
+        .request(
+            json!({"op":"image","action":"add","page":3,"bbox":[10,10,30,42]}),
+            &png,
+        )?
+        .0;
+    ensure!(meta["ocrSaved"] == json!([5]));
+    let meta = page_op(w, "delete", json!({"pages":[1]}), &[])?;
+    ensure!(meta["ocrSaved"] == json!([4]));
+    let meta = page_op(w, "split", json!({"pages":[4],"vertical":true}), &[])?;
+    ensure!(meta["ocrSaved"] == json!([]));
+    // A revision change can end the old UI poll before a page finishes.
+    // Recover it via status alone and make sure it is still eligible to save.
+    w.request(json!({"op":"load"}), source)?;
+    ensure!(w.request(json!({"op":"ocrPrime","page":1}), &[])?.0["status"] == "pending");
+    page_op(w, "move", json!({"pages":[1],"at":2}), &[])?;
+    let start = std::time::Instant::now();
+    loop {
+        let info = w.request(json!({"op":"ocrStatus"}), &[])?.0;
+        if info["pending"].is_null() {
+            ensure!(info["automatic"] == json!([2]) && info["pages"] == json!([2]));
+            break;
+        }
+        ensure!(info["pending"] == 2 && start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    println!(
+        "PASS OCR save transaction, omissions, skip, duplicate suppression, move, extract, insert, image edit, delete, split, pending OCR"
+    );
+    Ok(())
+}
+
 fn page_op(w: &mut Worker, action: &str, mut body: Value, blob: &[u8]) -> Result<Value> {
     body["op"] = json!("pages");
     body["action"] = json!(action);

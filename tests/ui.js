@@ -3,6 +3,69 @@
 const testStage=stage=>native('test',{stage});
 listen(window,'error',e=>testStage('fail:'+e.message+' line '+e.lineno));
 listen(window,'unhandledrejection',e=>testStage('fail:unhandled '+String(e.reason)));
+async function checkObjectRegion(assert,shot){
+  const draw=findButton('drawFigure'),previous=edit.item;
+  const copy=$('imageForm').querySelector('[data-act=copyObj]'),read=findButton('ocrImageArea');
+  const clear=$('imageForm').querySelector('[data-act=clearBox]');
+  const fields=all('input',$('imageGeometry'));
+  const near=box=>edit.box?.every((v,i)=>Math.abs(v-box[i])<1);
+  const drag=async(target,from,to)=>{
+    const paper=layer().parentElement.getBoundingClientRect(),[w,h]=points();
+    const event=(type,[x,y])=>{
+      const [u,v]=visibleAngle(state.page)===90?[1-y/h,x/w]:[x/w,y/h];
+      return new PointerEvent(type,{bubbles:true,button:0,clientX:paper.left+paper.width*u,clientY:paper.top+paper.height*v});
+    };
+    target.dispatchEvent(event('pointerdown',from));
+    layer().dispatchEvent(event('pointerup',to));
+    await sleep(20);
+  };
+  draw.click();
+  assert(manualRegion()&&draw.getAttribute('aria-pressed')==='true'&&!edit.item&&!pickedRegion(),'start object region');
+  assert(!layer().querySelector('.objectMap')&&copy.disabled&&read.disabled&&clear.disabled,'empty object region');
+  await drag(layer(),[510,410],[230,220]);
+  assert(near([230,220,510,410])&&!copy.disabled&&!read.disabled&&copy.offsetWidth&&read.offsetWidth,'reverse drag over objects');
+  assert(layer().querySelectorAll('.picMark.selected.move .handle').length===4,'missing region handles');
+  await drag(layer().querySelector('.selected.move'),[350,300],[360,310]);
+  assert(near([240,230,520,420]),'move object region');
+  await drag(layer().querySelector('.handle[data-corner="0"]'),[240,230],[232,220]);
+  assert(near([232,220,520,420]),'resize object region');
+  const box=[232,220,520,416];
+  fields.forEach((field,i)=>{
+    assert(!field.readOnly&&!field.disabled,'manual geometry disabled');
+    field.value=[232,220,288,196][i];field.dispatchEvent(new Event('change'));
+  });
+  assert(pickedRegion()?.join()===box.join()&&!editModified()&&!state.doc.dirty,'manual geometry edited PDF');
+  assert($('imageActions').hidden&&$('imageForm').querySelector('[data-act=applyObj]').hidden,'object mutations enabled');
+  await shot('object-region');
+  const send=native;
+  let copied;
+  native=async(op,body,files)=>{
+    const result=await send(op,body,files);
+    if(op==='areaCopy')copied={...body,...result};
+    return result;
+  };
+  try{await actions.copyObj()}finally{native=send;toast('')}
+  assert(copied?.page===6&&copied.bbox.join()===box.join()&&copied.w===1200&&copied.h===817,'wrong region copied');
+  await actions.originalBounds();changeObjectFilter('path');
+  await actions.visibleBounds();changeObjectFilter('all');
+  await actions.pickFigures();await actions.pickObjects();
+  assert(manualRegion()&&pickedRegion()?.join()===box.join()&&!edit.item,'object region lost when switching');
+  clear.click();
+  assert(manualRegion()&&!pickedRegion()&&copy.disabled&&read.disabled,'object region clear');
+  await actions.turn();
+  await drag(layer(),[232,220],[520,416]);
+  assert(near(box)&&visibleAngle(6)===90,'rotated object region');
+  state.angles.delete(6);await fit('page');
+  draw.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert(objectMode()&&!manualRegion()&&edit.item===previous&&fields[0].readOnly,'Esc lost object selection');
+  assert(layer().querySelector('.objectMap')&&!editModified(),'failed to restore object map');
+  draw.click();draw.click();
+  assert(edit.item===previous&&!manualRegion(),'object region toggle');
+  draw.click();await selectObj(edit.items[1]);
+  assert(!manualRegion()&&edit.item===edit.items[1]&&fields[0].readOnly&&layer().querySelector('.objectMap'),'pick from list during region');
+  await testStage('artwork object region drag, resize, copy '+copied.w+'x'+copied.h+', rotation and restore');
+  return box;
+}
 async function runChecks(){
   if(!state.settings.test)return;
   const assert=(ok,label)=>{if(!ok)throw new Error(label)};
@@ -36,6 +99,14 @@ async function runChecks(){
   };
   try{
     checkProtection();
+    if(state.settings.test==='ocr-save'){
+      await checkOCRSave(assert,shot);
+      await testStage('done');return;
+    }
+    if(state.settings.test.startsWith('ocr-check-')){
+      await checkOCRRegression(assert,state.settings.test.slice('ocr-check-'.length));
+      await testStage('done');return;
+    }
     if(state.settings.test==='tabs'){
       await checkDocumentTabs(assert);
       await testStage('done');return;
@@ -212,7 +283,7 @@ async function runChecks(){
       assert(ocr.pages.size===total()&&[...ocr.pages.values()].every(p=>p.cached),'automatic results not reused for all');
       assert(!state.doc.dirty&&ocrRows().length>200,'draft or incomplete results');
       await testStage('background complete '+allHits+' hits, '+info.bytes+' bytes, '+ocrRows().length+' rows');
-      await closeDoc();await testStage('done');return;
+      await discardOCRClose();await testStage('done');return;
     }
     if(state.settings.test==='background'){
       const waitUntil=async(cond,name,ms=26000)=>{
@@ -293,7 +364,7 @@ async function runChecks(){
       await shot('index-paused');
       actions.toggleIndex();
       await waitUntil(()=>background.current&&!background.running,'active before close');
-      await closeDoc();
+      await discardOCRClose();
       assert(!state.doc&&!background&&!nativeText.size&&!textBytes&&!searchJob&&!ocr.pages.size&&!$('results').children.length,'cache after close');
       await openDoc();
       await waitUntil(()=>background&&!background.checking,'reopened');
@@ -340,7 +411,7 @@ async function runChecks(){
       await denied('searchText',{page:1,scan:1});
       await denied('searchRun',{page:1});
       assert(!background&&$('indexPanel').hidden&&$('indexFoot').hidden,'automatic OCR for protected file');
-      for(const op of ['ocrStatus','ocrFind','ocrPrime'])await denied(op,{page:1,term:'a'});
+      for(const op of ['ocrStatus','ocrFind','ocrPrime','ocrPlan','cancelOcrSave'])await denied(op,{page:1,term:'a'});
       if(!state.doc.extract)await denied('content',{page:1});
       await denied('overlay',{lines:[]});
       await denied('objectBoxes',{page:1,detail:false});
@@ -495,6 +566,7 @@ async function runChecks(){
       await go(137);actions.theme();await shot('text-table');actions.theme();
       await changeMode('read');
       assert(!marks().length&&!state.doc.dirty&&!editModified(),'text inspection changed PDF');
+      $('includeOCR').checked=false;
       await closeDoc();await testStage('done');return;
     }
     if(state.settings.test==='artwork-catalog'){
@@ -518,6 +590,7 @@ async function runChecks(){
       };
       const original=edit.images;
       assert(pictures.mode==='image'&&edit.items.length===16&&marks().length===16,'16 original shadows');
+      assert(findButton('drawFigure').hidden,'draw button in image mutation mode');
       await badges(16,9,1930);
       assert(!pictures.cache.has('object'),'badge loaded inspector geometry');
       await log('badges '+all('#pictureModes button').map(b=>b.title).join(' / '));
@@ -560,7 +633,8 @@ async function runChecks(){
       await badges(16,9,objects.visible.length);
       assert(layer().querySelector('canvas.objectMap')&&marks().length===1,'unbounded overlay');
       assert(all('.item',$('imageList')).length<100,'unbounded object list');
-      assert(findButton('drawFigure').hidden&&$('imageActions').hidden&&$('imageGeometry').querySelector('input').readOnly,'object edit affordance');
+      assert(!findButton('drawFigure').hidden&&!findButton('drawFigure').disabled,'missing object region button');
+      assert($('imageActions').hidden&&$('imageGeometry').querySelector('input').readOnly,'object edit affordance');
       const canvas=layer().querySelector('.objectMap'),paper=canvas.getBoundingClientRect(),[w,h]=points();
       const click=async()=>{
         canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,clientX:paper.left+paper.width*372/w,clientY:paper.top+paper.height*340/h}));
@@ -571,6 +645,7 @@ async function runChecks(){
       assert(layer().querySelector('.objectMap')===canvas,'object overlay rebuilt on selection');
       assert($('imageList').querySelector('.selected'),'object selection outside virtual list');
       await shot('all-objects');
+      const manualBox=await checkObjectRegion(assert,shot);
       changeObjectFilter('image');
       assert(edit.items.length===16&&edit.items.every(o=>o.kind==='image'&&o.depth>0),'nested image filter');
       await actions.originalBounds();
@@ -595,7 +670,20 @@ async function runChecks(){
       assert(figureMode()&&!edit.items.includes(chair)&&!pictures.cache.has('object')&&!pictures.overlay,'stale bounds');
       await badges(14,12,291);
       await log('spread figures '+edit.items.length);await shot('spread-figures');
+      await actions.pickObjects();changeObjectFilter('image');
+      assert(edit.items.length===12,'missing spread images');
+      actions.drawFigure();
+      dragEdit({mode:'new',start:[10,20]},[50,60]);
+      layer().dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:30,clientY:40}));
+      assert(dragging?.kind==='edit','missing pending drag');
       await go(137);await badges(0,0,477);
+      assert(!dragging,'drag leaked to next page');
+      assert(!manualRegion()&&!pickedRegion()&&!edit.items.length,'region leaked to next page');
+      assert(!findButton('drawFigure').disabled,'region disabled with zero matching objects');
+      actions.drawFigure();dragEdit({mode:'new',start:[15,25]},[65,85]);
+      assert(pickedRegion()?.join()==='15,25,65,85'&&!findButton('copyObj').disabled&&!$('imageAreaOCR').hidden,'empty filter region');
+      await log('empty image filter and page switch');
+      actions.drawFigure();changeObjectFilter('all');await actions.pickFigures();
       await shot('badges-zero');
       // A rapid switch should not repaint the old page when delayed replies arrive.
       await go(22);
@@ -616,7 +704,15 @@ async function runChecks(){
       await selectObj(edit.items.find(o=>o.bbox.join()===chair.bbox.join()));
       await actions.ocrImageArea();
       assert(ocr.pages.get(6)?.cached,'OCR cache miss');
+      await changeMode('image');await actions.pickObjects();
+      actions.drawFigure();
+      dragEdit({mode:'new',start:manualBox.slice(0,2)},manualBox.slice(2));
+      await actions.ocrImageArea();
+      const manualResult=ocr.pages.get(6);
+      assert(state.mode==='ocr'&&manualResult?.model==='mixed-v1'&&manualResult.region?.join()===manualBox.join(),'wrong object region OCR');
+      await log('object area OCR '+manualResult.region.join(','));
       assert(!state.doc.dirty,'inspection changed PDF');
+      $('includeOCR').checked=false;
       await closeDoc();assert(!pictures.cache.size&&!pictures.overlay&&!edit.loading&&!edit.images&&!ocr.pages.size,'cache after close');
       assert(!pictures.badges&&!pictures.requests.size&&all('.modeBadge').every(b=>b.textContent==='…'),'counts retained after close');
       await testStage('done');return;
@@ -696,6 +792,7 @@ async function runChecks(){
       await changeMode('read');
       assert(!edit.images&&!edit.item&&!edit.loading&&!layer().querySelector('.picMark'),'edit state leaked');
       assert(!state.doc.dirty,'selecting a picture changed PDF');
+      $('includeOCR').checked=false;
       await closeDoc();await testStage('done');return;
     }
     if(['mixed-tech','mixed-figure'].includes(state.settings.test)){
@@ -716,6 +813,11 @@ async function runChecks(){
       const existing=ocrRows().filter(l=>l.existing);
       await testStage('mixed-count existing '+existing.length+' new '+added.length+' '+added.map(l=>l.text.slice(0,12)).join(' / ').slice(0,180));
       assert(ocrRows().every(l=>!l.unchecked)&&existing.length>0,'native text missing');
+      assert(existing.every(l=>l.pdfPaint==='visible')&&added.every(l=>!l.pdfPaint),'wrong painted text in mixed PDF');
+      assert(layer().querySelectorAll('.ocrMark.pdfText').length===existing.length&&$('ocrInfo').querySelector('.pdfTextKey'),'missing blue PDF text key');
+      const mark=recognitionMarks.get(layer()).get(existing[0]).box;
+      const blue=getComputedStyle(mark,'::before');
+      assert(blue.borderTopStyle==='solid'&&blue.borderTopColor.includes('8, 118, 227'),'PDF text frame must match text editing');
       assert(added.some(l=>l.text.includes(target)),'image text missing');
       assert(added.length===(tech?2:1)&&added.every(l=>l.text.trim()===target),'unexpected extra OCR near existing type');
       assert(exportOCRText().includes(target)&&!findButton('applyOCR').disabled,'cannot use new text');
@@ -727,6 +829,9 @@ async function runChecks(){
       }
       await chooseLine(existing[0]);
       assert($('lineEdit').disabled&&$('visible').disabled,'must not overwrite an existing text layer');
+      assert(mark.classList.contains('selected')&&ocr.rows.get(existing[0])?.classList.contains('pdfText')&&$('lineHint').textContent.includes('青枠'),'blue frame selection');
+      await testStage('paint visible '+existing.length+' new '+added.length);
+      await shot('pdf-text');
       await chooseLine(added.find(l=>l.text.includes(target)));
       assert(!$('lineEdit').disabled,'OCR of the image must be correctable');
       await shot('mixed');
@@ -928,7 +1033,7 @@ async function runChecks(){
     assert(ocr.line.text===token,'session check input');
     await testStage('probe-'+token);
     $('lineEdit').value=ocr.line.original;$('lineEdit').dispatchEvent(new Event('input'));
-    await closeDoc();
+    await discardOCRClose();
     assert(!state.doc&&!ocr.pages.size&&!ocr.rows.size&&!ocr.flat.length&&!ocr.selected.size&&!ocr.line&&!$('lineEdit').value&&!$('ocrTable').children.length,'OCR retained on close');
     assert(!artwork.omit.size&&!artwork.boxes.length&&!$('results').children.length&&!$('textList').children.length,'document state retained on close');
     await openDoc();await changeMode('ocr');
@@ -936,7 +1041,7 @@ async function runChecks(){
     await actions.ocrHere();
     assert(ocr.pages.get(1)?.cached===false&&exportOCRText().includes('取扱説明書'),'old OCR session reused after re-open');
     await testStage('closed-and-reopened-without-cache');
-    await closeDoc();
+    await discardOCRClose();
     await testStage('done');
   }catch(e){await testStage('fail:'+String(e)+' '+String(e.stack).slice(0,300))}
 }

@@ -537,5 +537,5 @@ mod tests {
 }
 #[path = "native.rs"]
 mod native;
-pub(crate) use native::PlacedGlyph;
 pub use native::{ImageEdit, Overlay, PageEdit};
+pub(crate) use native::{PlacedGlyph, SearchArea, TextPaint};

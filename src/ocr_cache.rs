@@ -42,6 +42,17 @@ impl Page {
         }
     }
 }
+impl RecognitionKey {
+    // The page stamp already identifies the raster. Keep one bit for each
+    // combination of model and orientation (auto, 0, 90, 180, 270).
+    fn setting(self) -> u16 {
+        let base = match self.model {
+            Model::Standard => 0,
+            Model::MixedV1 => 5,
+        };
+        1 << (base + self.turn.map_or(0, |angle| 1 + angle / 90))
+    }
+}
 impl PageResult {
     // Count the owned buffers by capacity. This is a payload estimate, not
     // the process working set (model weights, PDFium, allocator overhead, UI).
@@ -74,6 +85,7 @@ impl Recognizer {
         self.result_bytes
             + table_bytes(&self.results)
             + table_bytes(&self.stamps)
+            + table_bytes(&self.automatic)
             + table_bytes(&self.angles)
     }
     fn store(&mut self, key: RecognitionKey, result: PageResult) -> Rc<PageResult> {
@@ -92,6 +104,27 @@ impl Recognizer {
     }
     fn ready(&self, page: Page) -> Option<Rc<PageResult>> {
         self.results.get(&self.known(page)?).cloned()
+    }
+    fn mark_automatic(&mut self, page: Page, key: RecognitionKey) {
+        *self.automatic.entry((page.rev, page.number)).or_default() |= key.setting();
+    }
+    fn is_automatic(&self, page: Page) -> bool {
+        self.automatic
+            .get(&(page.rev, page.number))
+            .is_some_and(|bits| {
+                self.known(page)
+                    .is_some_and(|key| bits & key.setting() != 0)
+            })
+    }
+    fn forget_job(&mut self, key: RecognitionKey) {
+        // A revision may have carried the in-flight page. Cancel just that
+        // setting on matching rasters, leaving earlier successes intact.
+        self.automatic.retain(|page, bits| {
+            if self.stamps.get(page) == Some(&key.pixels) {
+                *bits &= !key.setting();
+            }
+            *bits != 0
+        });
     }
     fn prepare(
         &mut self,
@@ -131,17 +164,22 @@ impl Recognizer {
             }
         }
         let job = self.pending.take().unwrap();
-        let (engine, value) = job
-            .handle
-            .join()
-            .map_err(|_| anyhow::anyhow!("自動OCRが中断されました。"))?;
+        let Ok((engine, value)) = job.handle.join() else {
+            self.forget_job(job.key);
+            anyhow::bail!("自動OCRが中断されました。")
+        };
         self.inference = engine;
         match value {
             Ok(result) => {
                 self.store(job.key, result);
             }
-            Err(e) if same => return Err(e),
-            Err(_) => {} // A different model, revision or page is now wanted.
+            Err(e) => {
+                // Do not turn a later, export-only retry into a save candidate.
+                self.forget_job(job.key);
+                if same {
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }
@@ -221,7 +259,48 @@ impl Recognizer {
             cancel,
             handle,
         });
+        // A save or move can replace the UI poll while the job is running.
+        // Associate it now. Status exposes only successfully completed results.
+        self.mark_automatic(page, key);
         Ok("pending")
+    }
+
+    // Page mappings are copied on each revision. Drop entries when their
+    // history is evicted, retaining shared, pixel-keyed recognition results.
+    pub fn retain_revisions(&mut self, revisions: impl Iterator<Item = usize>) {
+        let keep: std::collections::HashSet<_> = revisions.collect();
+        self.stamps.retain(|(rev, _), _| keep.contains(rev));
+        self.automatic.retain(|(rev, _), _| keep.contains(rev));
+        self.angles.retain(|(rev, _), _| keep.contains(rev));
+    }
+
+    pub fn carry_pages(&mut self, from: usize, to: usize, map: &[Option<usize>]) {
+        for (i, old) in map.iter().enumerate() {
+            let Some(n) = old else { continue };
+            let key = (from, *n);
+            if let Some(&stamp) = self.stamps.get(&key) {
+                self.stamps.insert((to, i + 1), stamp);
+            }
+            if let Some(&automatic) = self.automatic.get(&key) {
+                self.automatic.insert((to, i + 1), automatic);
+            }
+        }
+    }
+
+    // Saving must never trigger inference or wait for an unfinished page.
+    pub(super) fn cached_page(
+        &self,
+        rev: usize,
+        number: usize,
+        model: Model,
+        turn: Option<u32>,
+    ) -> Option<Rc<PageResult>> {
+        self.ready(Page {
+            rev,
+            number,
+            model,
+            turn,
+        })
     }
 
     pub fn cache_command(&mut self, doc: &Document, rev: usize, q: &Value) -> Result<Value> {
@@ -237,6 +316,7 @@ impl Recognizer {
             self.collect(None, false)?;
             let turns: Option<HashMap<usize, u64>> = serde_json::from_value(q["turns"].clone())?;
             let mut pages = Vec::new();
+            let mut automatic = Vec::new();
             let mut pending = None;
             for number in 1..=doc.sizes.len() {
                 let manual = turns.as_ref().and_then(|t| t.get(&number)).copied();
@@ -249,6 +329,9 @@ impl Recognizer {
                 };
                 if self.ready(page).is_some() {
                     pages.push(number);
+                    if self.is_automatic(page) {
+                        automatic.push(number);
+                    }
                 } else if self
                     .pending
                     .as_ref()
@@ -257,7 +340,9 @@ impl Recognizer {
                     pending = Some(number);
                 }
             }
-            return Ok(json!({"pages":pages,"pending":pending,"bytes":self.cache_bytes()}));
+            return Ok(
+                json!({"pages":pages,"automatic":automatic,"pending":pending,"bytes":self.cache_bytes()}),
+            );
         }
         let number = q["page"].as_u64().context("ページを指定してください。")? as usize;
         doc.points(number)?;
@@ -277,6 +362,11 @@ impl Recognizer {
             return result.find(doc, number, term);
         }
         let status = self.prime(doc, page, q["poll"] == true)?;
+        if status == "ready"
+            && let Some(key) = self.known(page)
+        {
+            self.mark_automatic(page, key);
+        }
         // Once the queue is drained or paused, the cached text alone is
         // sufficient for searches and reviews. Drop the idle model and pool.
         if (status == "limit" || q["last"] == true && status == "ready")
@@ -352,6 +442,63 @@ mod tests {
         ));
     }
     #[test]
+    fn draft_and_stamp_follow_unchanged_pages_and_expire_with_history() {
+        let (mut cache, page, key) = setup();
+        cache.store(key, empty_page());
+        cache.mark_automatic(page, key);
+        cache.angles.insert((1, 1), 0);
+        cache.carry_pages(1, 2, &[None, Some(1)]);
+        cache.retain_revisions(std::iter::once(2));
+        assert!(cache.ready(page).is_none());
+        assert!(cache.ready(Page { rev: 2, ..page }).is_none());
+        assert!(
+            cache
+                .ready(Page {
+                    rev: 2,
+                    number: 2,
+                    ..page
+                })
+                .is_some()
+        );
+        assert!(cache.automatic == HashMap::from([((2, 2), key.setting())]));
+        assert!(cache.angles.is_empty());
+    }
+    #[test]
+    fn automatic_results_survive_switches_without_authorizing_export_or_cancelled_jobs() {
+        let (mut cache, page, key) = setup();
+        let mut settings = vec![];
+        for model in [Model::Standard, Model::MixedV1] {
+            for turn in [None, Some(0), Some(90), Some(180), Some(270)] {
+                let next = Page {
+                    model,
+                    turn,
+                    ..page
+                };
+                let next_key = next.key(key.pixels);
+                cache.store(next_key, empty_page());
+                // Merely caching a manual or export request never opts it in.
+                assert!(!cache.is_automatic(next));
+                cache.mark_automatic(next, next_key);
+                settings.push(next);
+            }
+        }
+        assert!(settings.iter().all(|&p| cache.is_automatic(p)));
+        cache.carry_pages(1, 2, &[None, Some(1)]);
+        cache.forget_job(key);
+        for p in settings {
+            let keep = p.model != page.model || p.turn != page.turn;
+            assert_eq!(cache.is_automatic(p), keep);
+            assert_eq!(
+                cache.is_automatic(Page {
+                    rev: 2,
+                    number: 2,
+                    ..p
+                }),
+                keep
+            );
+        }
+    }
+    #[test]
     fn a_manual_request_joins_or_preempts_but_never_duplicates() {
         let (mut cache, page, key) = setup();
         let cancel = CancelToken::new();
@@ -370,6 +517,7 @@ mod tests {
         let flag = cancel.clone();
         let mut other = key;
         other.turn = Some(90);
+        cache.mark_automatic(page, other);
         cache.pending = Some(Job {
             key: other,
             cancel,
@@ -387,5 +535,6 @@ mod tests {
         cache.collect(Some(key), true).unwrap();
         assert!(cache.pending.is_none() && cache.ready(page).is_some());
         assert!(!cache.results.contains_key(&other));
+        assert!(cache.automatic.is_empty());
     }
 }

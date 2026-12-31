@@ -12,7 +12,7 @@ PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE �
 
 **インストーラー不要のZIP形式です。** ダウンロードした ZIP を展開し、フォルダー内の maimai-PDF-Editer.exe を起動してください。
 
-**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.23/maimai-PDF-Editer-v0.1.23-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
+**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.30/maimai-PDF-Editer-v0.1.30-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
 
 ### アップデートの確認方法
 
@@ -22,9 +22,9 @@ PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE �
 
 アプリは自動で更新を確認したり、インストールしたりしません。新しい版を使うには、Windows x64 版の ZIP をダウンロードし、別のフォルダーに展開して EXE を起動してください。WebView2 ランタイムの更新・診断通信は別です。
 
-## v0.1.23 を試す
+## v0.1.30 を試す
 
-GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.1.23) から `maimai-PDF-Editer-v0.1.23-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
+GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.1.30) から `maimai-PDF-Editer-v0.1.30-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
 
 [操作ガイド（PDF・全9ページ）](manual/manual.pdf) ｜ [デモ用の納品書（画像PDF）](manual/demo.pdf) ｜ [全スクリーンショット](manual/shots/)
 
@@ -54,6 +54,7 @@ GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases
 | 別の PDF を開く | `Ctrl+O` またはドロップ |
 | 文字を探す | `Ctrl+F`。OCR で認識した文字も検索できます |
 | 写真や図を選ぶ | 「画像編集」で「画像」「図・イラスト」「全オブジェクト」を切り替えます |
+| 紙面の一部をコピー・OCR する | 「図・イラスト」または「全オブジェクト」で「範囲を指定」を押し、紙面をドラッグします。Esc で個別選択に戻ります |
 | スキャン原稿を読む | 「OCR」で現在のページ、指定範囲、全ページのいずれかを選びます |
 | 元の配置に近い形で書き出す | 「変換」の HTML を選びます。再編集には PPTX、文字の抽出には TXT を選べます |
 | 保存する | 「別名で保存」で新しい PDF を作成します |
@@ -63,7 +64,17 @@ GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases
 
 ## OCR
 
+**v0.1.30 以降** は、認識範囲を指定したページや、認識結果をクリアしたページを分割すると、分割先の両ページを自動保存から除外します。文字の間隔が狭く、不足している文字の位置が分からない場合は、その単語を保留します。保存済みページの手動認識をクリアすると、その認識で増えた検索結果も消えます。PDF に保存済みの文字は残ります。
+
+**v0.1.29 以降** は、PDF に表示文字がある箇所を青い実線で囲み、既に透明文字がある箇所には一覧に「透明」と表示します。どちらにも文字を重ねて追加しません。透明文字は過去の OCR 結果を含みますが、文字ごとの作成履歴は記録していません。青枠以外の緑の点線は信頼度 90% 以上の認識結果です。
+
 初期値は「標準（PP-OCRv6 small）」です。伝票や取扱説明書には「追加学習版（mixed-v1）」も試せます。2 つのモデルは検出と向き判定を共有します。認識結果と座標は文書を開いている間だけメモリに保持します。数値や固有名詞は原稿と照合してください。
+
+**v0.1.26 以降** は「OCR」→「保存時に透明文字を追加」が既定でオンです。`Ctrl+S` で「追加して保存」を選ぶか、閉じるときに「別名で保存」を選びます。認識済みの部分のうち、既存の PDF 文字と重ならない箇所だけに検索用の透明文字を追加します。自動認識だけのときの確認は「メニュー」→「自動OCRだけでも保存を確認」で切り替えられます。
+
+保存した PDF を開き直すと、ページ全体の処理が終わったページは自動 OCR を省略し、PDF 内の文字を検索できます。範囲指定で一部だけ保存したページや、紙面を編集したページは再び認識します。保存済みのページでも「このページを認識」は使えます。
+
+**v0.1.27 以降** は、番号の一部だけに文字がある場合も、不足している部分だけを追加します。既存文字との境界を確認できない部分は保留し、ページの完了記録は付けません。別のページの編集を取り消したり、やり直したりしても、指定した認識範囲やクリアした結果の除外は維持されます。手動で再認識して新しく見つかった文字も検索できます。
 
 [mixed-v1 の学習内容と評価](models/mixed-v1/README.md) に、文字辞書の例、変更内容、既知の制約をまとめています。学習用の画像や転記データは含まれていません。
 
@@ -71,7 +82,7 @@ GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases
 
 PDF の処理と OCR は Rust で実装したワーカーが担当し、操作画面は WebView2 で表示します。利用時に必要なのは Windows x64 と Microsoft Edge WebView2 ランタイムです。Darkline 本体、専用 GPU は不要です。PPTX の書き出しにも PowerPoint は必要ありません。
 
-**通常のビルド・実行・日本語 OCR に Python は不要です。** Python を使うのは、大量ページの検証用（`tests/page-fixture.py`）と印刷・権限制限の検証用（`tests/print-fixtures.py`）の PDF を生成する 2 本だけです。
+**通常のビルド・実行・日本語 OCR に Python は不要です。** Python は大量ページと印刷権限の検証用 PDF の生成や、OCR の保存結果を確認する回帰テストで使います。
 
 ### PDF を開いてから文字を読み取るまで
 

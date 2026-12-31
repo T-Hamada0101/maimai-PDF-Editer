@@ -1,8 +1,11 @@
 use crate::{
-    ocr::{Model, Recognizer},
+    ocr::{Layer, Model, Recognizer},
     pdf::{Document, ImageEdit, Overlay, PageEdit},
 };
+#[path = "ocr_progress.rs"]
+mod progress;
 use anyhow::{Context, Result, bail, ensure};
+use progress::Completed;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -37,6 +40,12 @@ pub(crate) fn text_window(
 }
 
 type Snapshot = (usize, Rc<Vec<u8>>);
+// Keep the proposed layer separate from the active document until the host
+// has successfully written the file. A cancelled picker never edits a PDF.
+enum PendingSave {
+    Plan(u64, Layer),
+    Ready(u64, Document, Completed),
+}
 #[derive(Default)]
 pub struct Engine {
     doc: Option<Document>,
@@ -45,6 +54,8 @@ pub struct Engine {
     rev: usize,
     next: usize,
     saved: usize,
+    completed: Completed,
+    pending_save: Option<PendingSave>,
     ocr: Recognizer,
     print_edits: crate::print_edits::History,
 }
@@ -67,7 +78,9 @@ impl Engine {
             "rights":doc.rights, "temporary":self.print_edits.undo(),
             "undo": self.print_edits.undo() || !self.undo.is_empty(),
             "redo": self.print_edits.redo() || !self.redo.is_empty(),
-            "rev":self.rev, "dirty":!doc.protected && self.rev!=self.saved
+            "rev":self.rev, "dirty":!doc.protected && self.rev!=self.saved,
+            "ocrSaved":self.completed,
+            "ocrHistory":self.undo.iter().chain(&self.redo).map(|s|s.0).collect::<Vec<_>>()
         }))
     }
     fn rewind(&mut self, back: bool) -> Result<()> {
@@ -79,22 +92,72 @@ impl Engine {
         };
         let (rev, data) = from.back().context("履歴がありません。")?;
         let doc = Document::from_shared(data.clone())?;
+        self.pending_save = None;
+        self.completed = progress::read(data).pages(doc.sizes.len());
         self.rev = *rev;
         self.doc = Some(doc);
         from.pop_back();
         push(to, current);
         Ok(())
     }
-    fn commit(&mut self, bytes: Vec<u8>) -> Result<()> {
-        let updated = Document::from_bytes(bytes)
-            .context("変更したPDFを開けません。変更を取り消しました。")?;
+    fn publish(
+        &mut self,
+        updated: Document,
+        completed: Completed,
+        map: &[Option<usize>],
+    ) -> Result<()> {
         let previous = (self.rev, self.doc()?.snapshot());
+        self.pending_save = None;
+        self.completed = completed;
         push(&mut self.undo, previous);
         self.redo.clear();
         self.next += 1;
+        self.ocr.retain_revisions(self.undo.iter().map(|s| s.0));
+        self.ocr.carry_pages(self.rev, self.next, map);
         self.rev = self.next;
         self.doc = Some(updated);
         Ok(())
+    }
+
+    fn commit(&mut self, bytes: Vec<u8>, map: &[Option<usize>], extra: Completed) -> Result<()> {
+        let mut completed = progress::remap(&self.completed, map);
+        completed.extend(extra);
+        let bytes = progress::stamp(bytes, map.len(), &completed)?;
+        let updated = Document::from_bytes(bytes)
+            .context("変更したPDFを開けません。変更を取り消しました。")?;
+        ensure!(
+            updated.sizes.len() == map.len(),
+            "変更後のページ数が一致しません。"
+        );
+        self.publish(updated, completed, map)
+    }
+
+    fn save_layer(&mut self, ticket: u64) -> Result<(Value, Vec<u8>)> {
+        let Some(PendingSave::Plan(id, layer)) = self.pending_save.take() else {
+            bail!("OCR の保存内容をもう一度確認してください。")
+        };
+        let doc = self.doc()?;
+        ensure!(ticket == id && !doc.protected, "保存内容が変わりました。");
+        if layer.lines.is_empty() && layer.complete.is_subset(&self.completed) {
+            return Ok((json!({}), doc.output()?));
+        }
+        let mut complete = self.completed.clone();
+        complete.extend(layer.complete);
+        let bytes = if layer.lines.is_empty() {
+            doc.output()?
+        } else {
+            let draft = Document::from_shared(doc.snapshot())?;
+            draft.overlay(&layer.lines, &BTreeMap::new())?
+        };
+        let bytes = progress::stamp(bytes, doc.sizes.len(), &complete)?;
+        let proposed = Document::from_bytes(bytes)?;
+        ensure!(
+            !proposed.protected && proposed.sizes.len() == doc.sizes.len(),
+            "保存結果を確認できません。"
+        );
+        let output = proposed.output()?;
+        self.pending_save = Some(PendingSave::Ready(id, proposed, complete));
+        Ok((json!({"ocrTicket":id}), output))
     }
     pub fn apply(&mut self, q: Value, bytes: Vec<u8>) -> Result<(Value, Vec<u8>)> {
         let op = q["op"].as_str().context("Missing command")?;
@@ -120,6 +183,12 @@ impl Engine {
         match op {
             "load" => {
                 let next = Document::from_bytes(bytes)?;
+                self.pending_save = None;
+                self.completed = if next.protected {
+                    Completed::new()
+                } else {
+                    progress::read(&next.snapshot()).pages(next.sizes.len())
+                };
                 self.print_edits = Default::default();
                 self.ocr = Recognizer::default();
                 self.undo.clear();
@@ -131,6 +200,8 @@ impl Engine {
                 return Ok((self.meta()?, vec![]));
             }
             "close" => {
+                self.pending_save = None;
+                self.completed.clear();
                 self.print_edits = Default::default();
                 self.ocr = Recognizer::default();
                 self.doc = None;
@@ -144,6 +215,16 @@ impl Engine {
             }
             "saved" => {
                 ensure!(!self.doc()?.protected, "保護された文書は保存できません。");
+                if let Some(ticket) = q["ocrTicket"].as_u64() {
+                    let Some(PendingSave::Ready(id, updated, complete)) = self.pending_save.take()
+                    else {
+                        bail!("保存対象が変わりました。")
+                    };
+                    ensure!(ticket == id, "保存内容が変わりました。");
+                    let map: Vec<_> = (1..=updated.sizes.len()).map(Some).collect();
+                    self.publish(updated, complete, &map)?;
+                }
+                self.pending_save = None;
                 self.saved = self.rev;
                 return Ok((self.meta()?, vec![]));
             }
@@ -202,7 +283,8 @@ impl Engine {
                     bytes.len() < doc.snapshot().len(),
                     "圧縮しても小さくならないため変更しませんでした。"
                 );
-                self.commit(bytes)?;
+                let map: Vec<_> = (1..=doc.sizes.len()).map(Some).collect();
+                self.commit(bytes, &map, Completed::new())?;
                 Ok((self.meta()?, vec![]))
             }
             "searchRun" => {
@@ -224,7 +306,38 @@ impl Engine {
                 Ok((serde_json::to_value(content)?, vec![]))
             }
             "editBounds" => Ok((serde_json::to_value(doc.edit_bounds(page)?)?, vec![])),
+            "ocrPlan" => {
+                let ticket = q["ticket"].as_u64().context("確認番号がありません。")?;
+                let mut layer = self.ocr.layer(doc, self.rev, q["drafts"].clone(), false)?;
+                // A metadata-only save uses the original file. Some repaired
+                // PDFs have no usable trailer. Keep Save As available verbatim.
+                let no_hint = layer.lines.is_empty()
+                    && !layer.complete.is_subset(&self.completed)
+                    && !progress::can_stamp(&doc.snapshot());
+                if no_hint {
+                    layer.complete.clear();
+                }
+                let summary = json!({"ticket":ticket,"lines":layer.lines.len(),
+                    "pages":layer.added.len(),"complete":layer.complete.difference(&self.completed).count(),
+                    "skipped":layer.skipped,"uncertain":layer.uncertain,"noHint":no_hint});
+                self.pending_save = Some(PendingSave::Plan(ticket, layer));
+                Ok((summary, vec![]))
+            }
+            "cancelOcrSave" => {
+                if matches!(&self.pending_save, Some(PendingSave::Plan(id, _) | PendingSave::Ready(id, ..)) if q["ticket"] == *id)
+                {
+                    self.pending_save = None;
+                }
+                Ok((json!(true), vec![]))
+            }
+            "save" if !q["ocrTicket"].is_null() => {
+                self.save_layer(q["ocrTicket"].as_u64().context("確認番号が不正です。")?)
+            }
             "save" => Ok((json!({}), doc.output()?)),
+            "ocrPrime" if self.completed.contains(&page) => Ok((
+                json!({"status":"saved","bytes":self.ocr.cache_bytes()}),
+                vec![],
+            )),
             "ocrPrime" | "ocrStatus" | "ocrFind" => {
                 Ok((self.ocr.cache_command(doc, self.rev, &q)?, vec![]))
             }
@@ -278,11 +391,29 @@ impl Engine {
                 // Never modify the active handles. Only publish a revision after
                 // saving and reopening a completely separate in-memory copy.
                 let draft = Document::from_shared(doc.snapshot())?;
+                let count = doc.sizes.len();
+                let mut map: Vec<_> = (1..=count).map(Some).collect();
+                let mut extra = Completed::new();
                 let result = match op {
                     "pages" => {
                         let cmd: PageEdit = serde_json::from_value(q)?;
-                        let result = draft.pages(&cmd, bytes)?;
+                        let inserted = (cmd.action == "insert").then(|| progress::read(&bytes));
+                        let (result, new_count) = draft.pages(&cmd, bytes)?;
+                        map = progress::page_map(count, &cmd, new_count)?;
+                        if let Some(pages) = inserted {
+                            extra.extend(
+                                pages
+                                    .pages(new_count - count)
+                                    .into_iter()
+                                    .map(|p| cmd.at + p),
+                            );
+                        }
                         if cmd.action == "extract" {
+                            let result = progress::stamp(
+                                result,
+                                new_count,
+                                &progress::remap(&self.completed, &map),
+                            )?;
                             let check = Document::from_bytes(result)?;
                             ensure!(
                                 check.sizes.len() == cmd.pages.len(),
@@ -292,7 +423,23 @@ impl Engine {
                         }
                         result
                     }
-                    "image" => draft.image(serde_json::from_value::<ImageEdit>(q)?, bytes)?,
+                    "image" => {
+                        let cmd: ImageEdit = serde_json::from_value(q)?;
+                        let n = cmd.page;
+                        let result = draft.image(cmd, bytes)?;
+                        map[n - 1] = None;
+                        result
+                    }
+                    "overlay" if !q["ocrDrafts"].is_null() => {
+                        let layer = self
+                            .ocr
+                            .layer(doc, self.rev, q["ocrDrafts"].clone(), true)?;
+                        for n in layer.added {
+                            map[n - 1] = None;
+                        }
+                        extra = layer.complete;
+                        draft.overlay(&layer.lines, &layer.turns)?
+                    }
                     _ => {
                         let rows: Vec<Overlay> = serde_json::from_value(q["lines"].clone())?;
                         let turns: BTreeMap<usize, i32> = if q["turns"].is_null() {
@@ -300,12 +447,20 @@ impl Engine {
                         } else {
                             serde_json::from_value(q["turns"].clone())?
                         };
-                        draft.overlay(&rows, &turns)?
+                        let output = draft.overlay(&rows, &turns)?;
+                        for n in rows.iter().map(|r| r.page).chain(turns.keys().copied()) {
+                            map[n - 1] = None;
+                        }
+                        output
                     }
                 };
                 drop(draft);
-                self.commit(result)?;
-                Ok((self.meta()?, vec![]))
+                self.commit(result, &map, extra)?;
+                let mut info = self.meta()?;
+                // A manual selection may first be made *after* this edit,
+                // and must still follow its page backwards through Undo.
+                info["ocrOrigins"] = json!(map);
+                Ok((info, vec![]))
             }
             _ => bail!("未対応の操作です。"),
         }

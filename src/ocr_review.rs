@@ -1,12 +1,152 @@
 //! Manual OCR reads the rendered page, including images and vector outlines.
-//! Detect already searchable parts in page coordinates, not by matching the
-//! recognized spelling. Another occurrence elsewhere on the page is distinct.
-use super::{Document, Line, PageResult, bounding};
-use serde::Serialize;
+//! Locate searchable parts in page coordinates. Use overlapping glyphs to
+//! identify boundaries inside a word, never text elsewhere on the page.
+use super::{Document, Line, Model, PageResult, Recognizer, bounding, orientation};
+use crate::pdf::{Overlay, SearchArea, TextPaint};
+#[path = "ocr_coverage.rs"]
+mod coverage;
+use anyhow::{Context, Result, ensure};
+use coverage::{Coverage, Kind};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
 type Rect = [f32; 4];
+
+#[derive(Deserialize)]
+struct Correction {
+    text: String,
+    #[serde(default)]
+    visible: bool,
+}
+
+#[derive(Deserialize)]
+struct Draft {
+    page: usize,
+    model: Model,
+    orient: bool,
+    manual: Option<u64>,
+    region: Option<Rect>,
+    #[serde(default)]
+    edits: BTreeMap<usize, Correction>,
+}
+
+#[derive(Default)]
+pub struct Layer {
+    pub lines: Vec<Overlay>,
+    pub turns: BTreeMap<usize, i32>,
+    pub complete: BTreeSet<usize>,
+    pub skipped: Vec<usize>,
+    pub uncertain: Vec<usize>,
+    pub added: BTreeSet<usize>,
+}
+
+impl Recognizer {
+    // Reconstruct from the exact cached model/orientation and the current PDF.
+    // JS supplies only scope and corrections, never coordinates for new text.
+    pub fn layer(
+        &self,
+        doc: &Document,
+        rev: usize,
+        drafts: Value,
+        explicit: bool,
+    ) -> Result<Layer> {
+        ensure!(
+            !doc.protected && doc.extract,
+            "保護された文書には追加できません。"
+        );
+        let drafts: Vec<Draft> = serde_json::from_value(drafts)?;
+        let mut seen = BTreeSet::new();
+        let mut layer = Layer::default();
+        for mut draft in drafts {
+            let n = draft.page;
+            let [w, h] = doc.points(n)?;
+            ensure!(seen.insert(n), "OCR 対象ページが重複しています。");
+            if let Some([x, y, r, b]) = draft.region {
+                ensure!(
+                    x >= 0. && y >= 0. && x < r && y < b && r <= w + 0.02 && b <= h + 0.02,
+                    "認識範囲が不正です。"
+                );
+            }
+            let turn = orientation(draft.orient, draft.manual)?;
+            let result = self
+                .cached_page(rev, n, draft.model, turn)
+                .context("認識結果が変わりました。もう一度認識してください。")?;
+            let Ok(areas) = doc.searchable_areas(n) else {
+                ensure!(
+                    draft.edits.is_empty(),
+                    "{n} ページの既存文字を確認できません。"
+                );
+                layer.skipped.push(n);
+                continue;
+            };
+            let mut whole = draft.region.is_none();
+            for (index, row) in result
+                .review_inner(&areas, draft.region)
+                .into_iter()
+                .enumerate()
+            {
+                if row.unchecked {
+                    if layer.uncertain.last() != Some(&n) {
+                        layer.uncertain.push(n);
+                    }
+                    whole = false;
+                    continue;
+                }
+                if row.existing {
+                    continue;
+                }
+                let edit = draft.edits.remove(&index);
+                let visible = explicit && edit.as_ref().is_some_and(|e| e.visible);
+                let text = edit.map_or(row.text, |e| e.text);
+                let [x, y, r, b] = row.bbox;
+                let bbox = [
+                    x.clamp(0., w),
+                    y.clamp(0., h),
+                    r.clamp(0., w),
+                    b.clamp(0., h),
+                ];
+                if text.trim().is_empty() || bbox[2] - bbox[0] <= 0.21 || bbox[3] - bbox[1] <= 0.21
+                {
+                    whole = false;
+                    continue;
+                }
+                ensure!(
+                    layer.lines.len() < 100_000,
+                    "追加対象が10万行を超えます。ページを分けて反映してください。"
+                );
+                layer.lines.push(Overlay {
+                    page: n,
+                    bbox,
+                    text: text.trim().to_owned(),
+                    angle: row.angle,
+                    visible,
+                    cover: visible,
+                    color: None,
+                    replace: None,
+                    insert_at: if visible { None } else { row.insert_at },
+                });
+                layer.added.insert(n);
+            }
+            ensure!(
+                draft.edits.is_empty(),
+                "訂正した行を確認できません。再度認識してください。"
+            );
+            if whole {
+                layer.complete.insert(n);
+            }
+            // Only the explicit Apply button may rotate pages or paint corrections.
+            if explicit && layer.added.contains(&n) {
+                let angle = turn.map_or_else(|| (360 - result.angle) % 360, |a| a as i32);
+                if angle != 0 {
+                    layer.turns.insert(n, angle);
+                }
+            }
+        }
+        Ok(layer)
+    }
+}
 
 #[derive(Serialize)]
 struct Row {
@@ -15,6 +155,11 @@ struct Row {
     angle: i32,
     confidence: f32,
     existing: bool,
+    #[serde(rename = "pdfPaint", skip_serializing_if = "Option::is_none")]
+    pdf_paint: Option<TextPaint>,
+    unchecked: bool,
+    #[serde(skip)]
+    insert_at: Option<usize>,
     continuation: bool,
 }
 
@@ -28,7 +173,7 @@ impl PageResult {
         &self,
         page: usize,
         term: &str,
-        coverage: impl FnOnce() -> anyhow::Result<Vec<Rect>>,
+        coverage: impl FnOnce() -> anyhow::Result<Vec<SearchArea>>,
     ) -> anyhow::Result<Value> {
         let key = normalized(term);
         if key.is_empty() {
@@ -64,11 +209,13 @@ impl PageResult {
         let areas = coverage()?;
         let mut hits = Vec::new();
         let mut previous = None;
-        let mut ranges = Vec::new();
+        let mut ranges = Coverage::default();
         for (start, _) in text.match_indices(&key) {
             let end = start + key.len();
-            let (_, first, from, left, _) = offsets[offsets.partition_point(|p| p.0 <= start) - 1];
-            let (_, last, to, _, right) = offsets[offsets.partition_point(|p| p.0 < end) - 1];
+            let (first_pos, first, from, left, _) =
+                offsets[offsets.partition_point(|p| p.0 <= start) - 1];
+            let (last_pos, last, to, _, right) =
+                offsets[offsets.partition_point(|p| p.0 < end) - 1];
             let mut boxes = Vec::new();
             let mut extra = false;
             for (i, line) in self.lines.iter().enumerate().take(last + 1).skip(first) {
@@ -78,14 +225,28 @@ impl PageResult {
                     continue;
                 }
                 let part = &line.words[a..b];
-                let vertical = line.angle.rem_euclid(180) == 90;
                 if previous != Some(i) {
-                    ranges = spans(line.bbox, vertical, &areas);
+                    ranges = Coverage::new(line, &areas);
                     previous = Some(i);
                 }
-                extra |= part
-                    .iter()
-                    .any(|w| !present(axes(bounding(std::slice::from_ref(w)), vertical), &ranges));
+                extra |= part.iter().enumerate().any(|(k, w)| {
+                    let min = if i == first && a + k == from {
+                        start - first_pos
+                    } else {
+                        0
+                    };
+                    let max = if i == last && a + k == to {
+                        end - last_pos
+                    } else {
+                        usize::MAX
+                    };
+                    let mut pos = 0;
+                    ranges.parts(w).iter().any(|p| {
+                        let start = pos;
+                        pos += normalized(p.text).len();
+                        start < max && pos > min && p.kind == Kind::New
+                    })
+                });
                 boxes.push(bounding(part));
             }
             if !extra {
@@ -110,7 +271,7 @@ impl PageResult {
         Ok(Value::Array(hits))
     }
 
-    fn review_inner(&self, areas: &[Rect], region: Option<Rect>) -> Vec<Row> {
+    fn review_inner(&self, areas: &[SearchArea], region: Option<Rect>) -> Vec<Row> {
         let mut out = Vec::with_capacity(self.lines.len());
         for line in &self.lines {
             review_line(&mut out, line, areas, region);
@@ -146,7 +307,7 @@ impl PageResult {
         // still be available for review and copying, but do not add duplicates.
         // Re-evaluate native coverage even on a cache hit: a transparent
         // overlay can change searchable text without changing a single pixel.
-        let regions = doc.searchable_areas(page);
+        let regions = doc.review_areas(page);
         let warning = regions.as_ref().err().map(|e| e.to_string());
         let areas = regions.unwrap_or_default();
         json!({
@@ -170,145 +331,103 @@ fn axes([l, t, r, b]: Rect, vertical: bool) -> Rect {
     if vertical { [t, l, b, r] } else { [l, t, r, b] }
 }
 
-fn spans(line: Rect, vertical: bool, areas: &[Rect]) -> Vec<(f32, f32)> {
-    let [x, y, r, b] = axes(line, vertical);
-    let h = b - y;
-    let mut spans = Vec::new();
-    for &rect in areas {
-        let [l, t, u, v] = axes(rect, vertical);
-        if u <= x
-            || l >= r
-            || t >= b
-            || v <= y
-            || u <= l
-            || v <= t
-            || !rect.iter().all(|v| v.is_finite())
-        {
-            continue;
-        }
-        // A box touching an adjacent row is not evidence for this row.
-        let cross = b.min(v) - y.max(t);
-        if cross < 0.54 * h.min(v - t) || v - t > h * 3.0 {
-            continue;
-        }
-        spans.push((l, u));
-    }
-    spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for (l, r) in spans {
-        // Bridge small gaps between individual glyphs, not a separate image
-        // beside a native heading on the same baseline.
-        if let Some(last) = merged.last_mut()
-            && l <= last.1 + h * 0.32
-        {
-            last.1 = last.1.max(r);
-        } else {
-            merged.push((l, r));
-        }
-    }
-    merged
-}
-
-fn present([x, y, r, b]: Rect, spans: &[(f32, f32)]) -> bool {
-    if r <= x || b <= y {
-        return false;
-    }
-    let start = spans.partition_point(|&(_, end)| end <= x);
-    // A Latin/numeric OCR word may cover several disjoint narrow glyphs
-    // (e.g. "10"). The intervals are disjoint, so their union counts once.
-    let mut occupied = 0.;
-    for &(l, u) in &spans[start..] {
-        if l >= r {
-            break;
-        }
-        let overlap = r.min(u) - x.max(l);
-        occupied += overlap;
-        if occupied >= (r - x) * 0.45
-            || ((r - x) <= (b - y) * 1.45
-                && overlap >= (u - l) * 0.75
-                && ((l + u) - (x + r)).abs() < (r - x) * 0.7)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn review_line(out: &mut Vec<Row>, line: &Line, areas: &[Rect], region: Option<Rect>) {
-    let words = &line.words;
+fn review_line(out: &mut Vec<Row>, line: &Line, areas: &[SearchArea], region: Option<Rect>) {
     if let Some([l, t, r, b]) = region {
         let [x, y, u, v] = line.bbox;
         if r <= x || l >= u || t >= v || b <= y {
             return;
         }
     }
-    let vertical = line.angle.rem_euclid(180) == 90;
-    let ranges = spans(line.bbox, vertical, areas);
-    // Slice the original page result at word boundaries. A later selection,
-    // overlapping rectangle or full-page export all share one recognition.
-    let classify = |i: usize| {
-        let rect = bounding(&words[i..=i]);
+    let ranges = Coverage::new(line, areas);
+    if ranges.empty() && region.is_none() {
+        if !line.text.trim().is_empty() && !line.words.is_empty() {
+            out.push(Row {
+                text: line.text.trim_start().to_owned(),
+                bbox: line.bbox,
+                angle: line.angle,
+                confidence: line.confidence,
+                existing: false,
+                pdf_paint: None,
+                unchecked: false,
+                insert_at: None,
+                continuation: false,
+            });
+        }
+        return;
+    }
+    // Select by the original word centre so that splitting a word cannot
+    // enlarge a user-selected region. Group adjacent pieces by disposition.
+    let mut parts = Vec::new();
+    for w in &line.words {
         let inside = region.is_none_or(|[l, t, r, b]| {
-            let x = (rect[0] + rect[2]) * 0.5;
-            let y = (rect[1] + rect[3]) * 0.5;
-            (l..r).contains(&x) && (t..b).contains(&y)
+            let [x, y, u, v] = bounding(std::slice::from_ref(w));
+            (l..r).contains(&((x + u) * 0.5)) && (t..b).contains(&((y + v) * 0.5))
         });
-        (
-            inside,
-            !ranges.is_empty() && present(axes(rect, vertical), &ranges),
-        )
-    };
+        for part in ranges.parts(w) {
+            parts.push((part, inside, w.confidence));
+        }
+    }
     let mut start = 0;
     let mut offset = 0;
     let mut continuation = false;
-    while start < words.len() {
-        let (inside, existing) = classify(start);
+    while start < parts.len() {
+        let (first, inside, _) = &parts[start];
         let mut end = start + 1;
-        if ranges.is_empty() && region.is_none() {
-            end = words.len()
+        while end < parts.len() && parts[end].1 == *inside && parts[end].0.kind == first.kind {
+            end += 1;
         }
-        while end < words.len() && classify(end) == (inside, existing) {
-            end += 1
-        }
-        // Preserve the recognizer's original line spacing. Only split a row
-        // when a native label and new image text share a detected line.
-        let whole = start == 0 && end == words.len();
-        let part = &words[start..end];
-        let text = if whole {
-            line.text.clone()
-        } else {
-            let mut text = String::new();
-            for w in part {
-                let rest = &line.text[offset..];
-                if let Some(i) = rest.find(&w.text)
-                    && rest[..i].trim().is_empty()
-                {
-                    text.push_str(&rest[..i]);
-                    offset += i + w.text.len();
-                }
-                text.push_str(&w.text);
+        let whole = start == 0 && end == parts.len();
+        let mut text = String::new();
+        let mut bbox = first.bbox;
+        let mut confidence = 0.;
+        for (part, _, score) in &parts[start..end] {
+            let rest = &line.text[offset..];
+            if let Some(i) = rest.find(part.text)
+                && rest[..i].trim().is_empty()
+            {
+                text.push_str(&rest[..i]);
+                offset += i + part.text.len();
             }
-            text
-        };
-        if inside && !text.trim().is_empty() {
+            text.push_str(part.text);
+            let [x, y, r, b] = part.bbox;
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(r),
+                bbox[3].max(b),
+            ];
+            confidence += score;
+        }
+        if whole {
+            text.clone_from(&line.text);
+            bbox = line.bbox
+        }
+        if *inside && !text.trim().is_empty() {
             out.push(Row {
                 text: if continuation {
                     text
                 } else {
                     text.trim_start().to_owned()
                 },
-                existing,
+                existing: first.kind == Kind::Existing,
+                pdf_paint: if first.kind == Kind::Existing {
+                    ranges.text_paint(bbox)
+                } else {
+                    None
+                },
+                unchecked: first.kind == Kind::Uncertain,
+                insert_at: parts[start..end].iter().find_map(|(p, _, _)| p.insert_at),
                 continuation,
                 angle: line.angle,
-                bbox: if whole { line.bbox } else { bounding(part) },
+                bbox,
                 confidence: if !whole && region.is_some() {
-                    part.iter().map(|w| w.confidence).sum::<f32>() / part.len() as f32
+                    confidence / (end - start) as f32
                 } else {
                     line.confidence
                 },
             });
         }
-        continuation = inside;
+        continuation = *inside;
         start = end;
     }
 }
@@ -318,12 +437,23 @@ mod tests {
     use super::*;
     use crate::ocr::Word;
 
+    fn areas_for(rects: &[Rect]) -> Vec<SearchArea> {
+        rects
+            .iter()
+            .map(|&bbox| SearchArea {
+                bbox,
+                glyph: None,
+                paint: None,
+            })
+            .collect()
+    }
+
     fn test_rows(areas: &[Rect], angle: i32) -> Vec<Row> {
         selected_rows(areas, angle, None)
     }
     fn selected_rows(areas: &[Rect], angle: i32, region: Option<Rect>) -> Vec<Row> {
         let mut rows = vec![];
-        review_line(&mut rows, &sample_line(angle), areas, region);
+        review_line(&mut rows, &sample_line(angle), &areas_for(areas), region);
         rows
     }
     fn sample_line(angle: i32) -> Line {
@@ -370,7 +500,7 @@ mod tests {
     fn search_keeps_only_new_locations_and_avoids_unneeded_coverage() {
         let page = sample_page();
         let hits = page
-            .matches(4, "注 意", || Ok(vec![[0., 35., 20., 45.]]))
+            .matches(4, "注 意", || Ok(areas_for(&[[0., 35., 20., 45.]])))
             .unwrap();
         assert_eq!(hits.as_array().unwrap().len(), 1);
         assert_eq!(hits[0]["page"], 4);
@@ -384,7 +514,7 @@ mod tests {
             );
         }
         assert_eq!(
-            page.matches(4, "注意", || Ok(vec![[0., 35., 55., 45.]]))
+            page.matches(4, "注意", || Ok(areas_for(&[[0., 35., 55., 45.]])))
                 .unwrap(),
             json!([])
         );
@@ -441,11 +571,271 @@ mod tests {
 
     #[test]
     fn native_digits_recognized_as_one_word() {
-        let areas = [[220.7, 158.9, 223.9, 166.9], [227., 158.9, 233.9, 166.9]];
-        let word = [218.4, 158.46, 236.1, 167.42];
-        let occupied = spans(word, false, &areas);
-        assert!(present(word, &occupied));
-        assert!(!present([245., 158., 263., 167.], &occupied));
+        let areas = [
+            SearchArea {
+                bbox: [220.7, 158.9, 223.9, 166.9],
+                glyph: Some(('1', None)),
+                paint: Some(TextPaint::Visible),
+            },
+            SearchArea {
+                bbox: [227., 158.9, 233.9, 166.9],
+                glyph: Some(('0', None)),
+                paint: Some(TextPaint::Visible),
+            },
+        ];
+        // The mixed model reads this printed 10 as 1O. Both positions
+        // already contain searchable glyphs in the original manual.
+        for text in ["10", "1O"] {
+            let mut line = number(text, 0);
+            let [l, t, r, b] = [218.4, 158.46, 236.1, 167.42];
+            line.bbox = [l, t, r, b];
+            line.words[0].quad = [[l, t], [r, t], [r, b], [l, b]];
+            let mut rows = vec![];
+            review_line(&mut rows, &line, &areas, None);
+            assert!(rows[0].existing);
+            assert_eq!(rows[0].pdf_paint, Some(TextPaint::Visible));
+        }
+    }
+
+    fn number(text: &str, angle: i32) -> Line {
+        let [l, t, r, b] = axes([0., 35., 100., 45.], angle % 180 != 0);
+        let word = Word {
+            text: text.to_owned(),
+            quad: [[l, t], [r, t], [r, b], [l, b]],
+            confidence: 0.95,
+        };
+        Line {
+            text: text.to_owned(),
+            bbox: [l, t, r, b],
+            words: vec![word],
+            angle,
+            block: 0,
+            confidence: 0.95,
+        }
+    }
+
+    fn digits(angle: i32, text: &str, native: &[usize]) -> Vec<SearchArea> {
+        text.chars()
+            .enumerate()
+            .filter(|(i, _)| native.contains(i))
+            .map(|(i, ch)| {
+                let x = if angle >= 180 { 9 - i } else { i } as f32 * 10.;
+                SearchArea {
+                    bbox: axes([x + 1., 36., x + 9., 44.], angle % 180 != 0),
+                    glyph: Some((ch, Some(2))),
+                    paint: Some(TextPaint::Visible),
+                }
+            })
+            .collect()
+    }
+    #[test]
+    fn paint_never_changes_split_boundaries_or_saving() {
+        let text = "1234567890";
+        for angle in [0, 90, 180, 270] {
+            let line = number(text, angle);
+            let mut areas = digits(angle, text, &[0, 1, 2, 7, 8, 9]);
+            for a in &mut areas[3..] {
+                a.paint = Some(TextPaint::Invisible);
+            }
+            let mut rows = vec![];
+            review_line(&mut rows, &line, &areas, None);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].pdf_paint, Some(TextPaint::Visible));
+            assert_eq!(rows[1].pdf_paint, None);
+            assert_eq!(rows[1].text, "4567");
+            assert_eq!(rows[2].pdf_paint, Some(TextPaint::Invisible));
+            for a in &mut areas {
+                a.paint = None;
+            }
+            let mut save = vec![];
+            review_line(&mut save, &line, &areas, None);
+            assert_eq!(save.len(), rows.len());
+            for (mut row, original) in rows.into_iter().zip(save) {
+                assert_eq!(row.insert_at, original.insert_at);
+                row.pdf_paint = None;
+                assert_eq!(json!(row), json!(original));
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_or_unresolved_paint_still_prevents_duplicates() {
+        let line = number("12", 0);
+        for paint in [TextPaint::Invisible, TextPaint::Unknown] {
+            let areas = [TextPaint::Visible, paint].map(|paint| SearchArea {
+                bbox: line.bbox,
+                glyph: None,
+                paint: Some(paint),
+            });
+            let mut rows = vec![];
+            review_line(&mut rows, &line, &areas, None);
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].existing && !rows[0].unchecked);
+            assert!(json!(rows[0]).get("pdfPaint").is_none());
+        }
+    }
+
+    #[test]
+    fn missing_substrings_use_only_unoccupied_space_in_all_orientations() {
+        let text = "1234567890";
+        for angle in [0, 90, 180, 270] {
+            for (covered, expected) in [
+                (vec![0, 1, 2], vec!["4567890"]),
+                (vec![0, 1, 2, 3, 4, 5], vec!["7890"]),
+                (vec![3, 4, 5], vec!["123", "7890"]),
+                (vec![7, 8, 9], vec!["1234567"]),
+                (vec![0, 1, 2, 7, 8, 9], vec!["4567"]),
+                ((0..10).collect(), vec![]),
+                (vec![], vec![text]),
+            ] {
+                let areas = digits(angle, text, &covered);
+                let mut rows = vec![];
+                review_line(&mut rows, &number(text, angle), &areas, None);
+                assert_eq!(
+                    rows.iter().map(|r| r.text.as_str()).collect::<String>(),
+                    text
+                );
+                assert!(rows.iter().all(|r| !r.unchecked));
+                let new: Vec<_> = rows.iter().filter(|r| !r.existing).collect();
+                assert_eq!(
+                    new.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+                    expected,
+                    "angle {angle}"
+                );
+                for row in new {
+                    let [x, _, r, _] = axes(row.bbox, angle % 180 != 0);
+                    assert!(areas.iter().all(|a| {
+                        let [l, _, u, _] = axes(a.bbox, angle % 180 != 0);
+                        r <= l || x >= u
+                    }));
+                }
+            }
+        }
+    }
+    #[test]
+    fn mixed_word_search_filters_prefix_only_and_keeps_suffix_and_cross_boundary_matches() {
+        let mut page = sample_page();
+        page.lines = vec![number("5026680713", 0)];
+        for (term, n) in [
+            ("502668", 0),
+            ("０７１３", 1),
+            ("6807", 1),
+            ("5026680713", 1),
+        ] {
+            let hits = page
+                .matches(1, term, || {
+                    Ok(digits(0, "５０２６６８0713", &[0, 1, 2, 3, 4, 5]))
+                })
+                .unwrap();
+            assert_eq!(hits.as_array().unwrap().len(), n, "{term}");
+        }
+    }
+    #[test]
+    fn fitted_line_may_shift_glyphs_across_an_ocr_word_boundary() {
+        let mut line = number("A12", 0);
+        line.words = [("A", 0., 55.), ("12", 55., 100.)]
+            .into_iter()
+            .map(|(text, l, r)| Word {
+                text: text.into(),
+                quad: [[l, 35.], [r, 35.], [r, 45.], [l, 45.]],
+                confidence: 0.95,
+            })
+            .collect();
+        let mut areas = areas_for(&[line.bbox]);
+        for (ch, l, r) in [('A', 0., 40.), ('1', 40., 60.), ('2', 60., 100.)] {
+            areas.push(SearchArea {
+                bbox: [l, 35., r, 45.],
+                glyph: Some((ch, Some(0))),
+                paint: Some(TextPaint::Invisible),
+            });
+        }
+        let mut rows = vec![];
+        review_line(&mut rows, &line, &areas, None);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].existing);
+        areas.remove(2);
+        rows.clear();
+        review_line(&mut rows, &line, &areas, None);
+        assert!(rows.iter().any(|row| row.unchecked));
+    }
+
+    #[test]
+    fn narrow_gap_in_an_existing_word_is_not_a_complete_word() {
+        for angle in [0, 90, 180, 270] {
+            let vertical = angle % 180 != 0;
+            let line = number("ABICD", angle);
+            // The missing I is only three points wide (less than 32% of the
+            // line height). Both native fragments touch the outer edges.
+            let mut areas: Vec<_> = [
+                ('A', 0., 24.),
+                ('B', 24., 48.),
+                ('C', 51., 75.),
+                ('D', 75., 100.),
+            ]
+            .into_iter()
+            .map(|(ch, l, r)| {
+                let (l, r) = if angle >= 180 {
+                    (100. - r, 100. - l)
+                } else {
+                    (l, r)
+                };
+                SearchArea {
+                    bbox: axes([l, 36., r, 44.], vertical),
+                    glyph: Some((ch, None)),
+                    paint: Some(TextPaint::Visible),
+                }
+            })
+            .collect();
+            let mut rows = vec![];
+            review_line(&mut rows, &line, &areas, None);
+            assert_eq!(rows.len(), 1);
+            assert!(
+                rows[0].unchecked && !rows[0].existing,
+                "missed I at {angle}"
+            );
+            // OCR can also return the missing letter as an individual word.
+            let [l, t, r, b] = axes([48., 35., 51., 45.], vertical);
+            let letter = Word {
+                text: "I".to_owned(),
+                quad: [[l, t], [r, t], [r, b], [l, b]],
+                confidence: 0.95,
+            };
+            let ranges = Coverage::new(&line, &areas);
+            assert_eq!(ranges.parts(&letter)[0].kind, Kind::Uncertain);
+            // One object bounding the word must not conceal a missing
+            // character. Nor should a duplicate at B satisfy the count.
+            areas.extend(areas_for(&[line.bbox]));
+            let ranges = Coverage::new(&line, &areas);
+            assert_eq!(ranges.parts(&letter)[0].kind, Kind::Uncertain);
+            assert_eq!(ranges.parts(&line.words[0])[0].kind, Kind::Uncertain);
+            areas.push(SearchArea {
+                bbox: areas[1].bbox,
+                glyph: areas[1].glyph,
+                paint: areas[1].paint,
+            });
+            let ranges = Coverage::new(&line, &areas);
+            assert_eq!(ranges.parts(&line.words[0])[0].kind, Kind::Uncertain);
+        }
+    }
+
+    #[test]
+    fn uncertain_overlap_is_not_silently_appended_or_marked_as_existing() {
+        let mut rows = vec![];
+        let areas = digits(0, "ABC4567890", &[0, 1, 2]);
+        review_line(&mut rows, &number("1234567890", 0), &areas, None);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].unchecked && !rows[0].existing);
+        let mut rows = vec![];
+        review_line(
+            &mut rows,
+            &number("1111111111", 0),
+            &digits(0, "1111111111", &[4, 5, 6]),
+            None,
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            ["1111", "111", "111"]
+        );
     }
 
     #[test]

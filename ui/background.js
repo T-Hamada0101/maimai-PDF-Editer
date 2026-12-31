@@ -9,24 +9,30 @@ function indexOptions(){
   return {model:model(),orient:$('orient').checked,turns:Object.fromEntries(state.angles)};
 }
 function indexAvailable(){return state.doc?.extract&&!state.doc.protected}
+async function refreshIndex(job){
+  // Status only joins jobs that have already finished. Polling is suspended
+  // on inactive tabs, so also use this snapshot immediately before saving.
+  const info=await request('ocrStatus',indexOptions());
+  if(job!==background)return;
+  for(const page of info.pages){job.done.add(page);job.failed.delete(page)}
+  for(const page of info.automatic)if(!job.saved.has(page))job.automatic.add(page);
+  job.current=info.pending||0;
+  job.bytes=Math.max(job.bytes,info.bytes);
+  if(searchJob)for(const page of info.pages){
+    if(job!==background||!searchJob)return;
+    await extendSearch(page);
+  }
+}
 function newIndex(newFile=false){
   const paused=!newFile&&!!background?.paused;
   clearTimeout(background?.timer);
   background=null;
   if(!indexAvailable()){paintIndex();return}
-  const job=background={done:new Set(),failed:new Set(),cursor:1,current:0,bytes:0,
+  const saved=new Set(state.doc.ocrSaved);
+  const job=background={saved,done:new Set(saved),automatic:new Set(),failed:new Set(),cursor:1,current:0,bytes:0,
     paused,limit:false,error:'',consecutive:0,checking:true,timer:0,running:false};
   paintIndex();
-  request('ocrStatus',indexOptions()).then(async info=>{
-    if(job!==background)return;
-    for(const page of info.pages)job.done.add(page);
-    if(info.pending)job.current=info.pending;
-    if(searchJob)for(const page of info.pages){
-      if(job!==background||!searchJob)return;
-      await extendSearch(page);
-    }
-    job.bytes=Math.max(job.bytes,info.bytes);
-  }).catch(e=>{
+  job.initial=refreshIndex(job).catch(e=>{
     if(job===background){job.paused=true;job.error=e.message}
   }).finally(()=>{
     if(job!==background)return;
@@ -79,7 +85,9 @@ async function advanceIndex(job){
     if(result.status==='pending')return;
     job.current=0;
     if(result.status==='limit')job.limit=true;
-    if(result.status==='ready'){
+    if(result.status==='ready'||result.status==='saved'){
+      if(result.status==='saved')job.saved.add(page);
+      else job.automatic.add(page);
       job.consecutive=0;
       pageIndexed(page,result.bytes);
     }
@@ -134,9 +142,10 @@ function paintIndex(){
   const label=done?'検索準備完了':job.limit?'メモリ上限で停止':retry?'未完了':job.paused?
     (job.current?'このページで停止':'停止中'):job.current?job.current+' ページを認識中':'待機中';
   const action=disabled?phase:retry?'再試行':job.paused?'再開':'一時停止';
-  const detail=['検索用OCR　'+label,'検索可能な認識結果　'+n+' / '+all+' ページ',
+  const detail=['検索用OCR　'+label,'検索可能なページ　'+n+' / '+all+' ページ',
+    'PDF に反映済み　'+job.saved.size+' ページ（自動OCRを省略）',
     '結果キャッシュの概算　'+readable(job.bytes)+'（全モデル）',
-    'この文書を閉じると破棄します。'];
+    'メモリ上の認識結果は文書を閉じると破棄します。'];
   if(job.failed.size)detail.push('失敗したページ　'+pageSpec([...job.failed]));
   if(job.error)detail.push(job.error);
   if(job.limit)detail.push('手動の認識と検索は引き続き利用できます。');
@@ -146,7 +155,7 @@ function paintIndex(){
   const count=n+' / '+all;
   foot.title=panel.title=detail.join('\n');
   foot.dataset.state=done?'done':deferred?'waiting':job.limit||job.paused||retry?'stopped':'active';
-  $('indexCount').textContent='検索用OCR'+(deferred&&!done?'':' '+count);
+  $('indexCount').textContent=(done&&job.saved.size===all?'検索用文字あり':'検索用OCR')+(deferred&&!done?'':' '+count);
   $('indexAction').textContent=done?'✓':action;
   $('indexProgress').textContent='自動OCR　'+count+(job.limit||retry?'　'+action:job.paused&&!done?'　停止中':'');
   $('indexToggle').checked=!job.paused&&!job.limit&&!retry;
@@ -162,6 +171,7 @@ function paintIndex(){
 }
 function pageIndexLabel(){
   if(!background)return '未認識';
+  if(background.saved.has(state.page))return 'PDF に反映済み。手動で再認識できます';
   if(background.done.has(state.page))return '認識済み。「このページを認識」で結果を表示';
   if(background.current===state.page)return '自動認識中';
   return '未認識';

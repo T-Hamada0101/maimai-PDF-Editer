@@ -71,6 +71,7 @@ unsafe extern "C" {
     fn FPDFText_ClosePage(t: H);
     fn FPDFText_CountChars(t: H) -> i32;
     fn FPDFText_GetUnicode(t: H, i: i32) -> u32;
+    fn FPDFText_GetTextObject(text: H, index: i32) -> H;
     fn FPDFText_GetCharBox(
         t: H,
         i: i32,
@@ -82,6 +83,7 @@ unsafe extern "C" {
     fn FPDFPage_CountObjects(page: H) -> i32;
     fn FPDFPage_GetObject(page: H, i: i32) -> H;
     fn FPDFPageObj_GetType(object: H) -> i32;
+    fn FPDFPageObj_GetIsActive(object: H, active: *mut i32) -> i32;
     fn FPDFPageObj_GetBounds(object: H, l: *mut f32, b: *mut f32, r: *mut f32, t: *mut f32) -> i32;
     fn FPDFPageObj_GetMatrix(object: H, m: *mut Matrix) -> i32;
     fn FPDFPageObj_SetMatrix(object: H, m: *const Matrix) -> i32;
@@ -93,10 +95,18 @@ unsafe extern "C" {
         b: *mut u32,
         a: *mut u32,
     ) -> i32;
+    fn FPDFPageObj_GetStrokeColor(
+        object: H,
+        r: *mut u32,
+        g: *mut u32,
+        b: *mut u32,
+        a: *mut u32,
+    ) -> i32;
     fn FPDFPageObj_CreateNewRect(x: f32, y: f32, w: f32, h: f32) -> H;
     fn FPDFPath_SetDrawMode(o: H, fill: i32, stroke: i32) -> i32;
     fn FPDFPage_RemoveObject(page: H, object: H) -> i32;
     fn FPDFPage_InsertObject(page: H, object: H) -> i32;
+    fn FPDFPage_InsertObjectAtIndex(page: H, object: H, index: usize) -> i32;
     fn FPDFPageObj_Destroy(object: H);
     fn FPDFPage_GenerateContent(page: H) -> i32;
     fn FPDFPage_CreateAnnot(page: H, subtype: i32) -> H;
@@ -270,6 +280,67 @@ pub struct Content {
     pub text: String,
     boxes: Vec<Option<BoxPt>>,
     objects: Vec<Element>,
+    #[serde(skip)]
+    coverage: Vec<SearchArea>,
+}
+
+// A glyph identifies a substring of a mixed OCR word. Invisible object
+// bounds additionally cover inter-glyph gaps, without counting text twice.
+pub(crate) struct SearchArea {
+    pub bbox: BoxPt,
+    pub glyph: Option<(char, Option<usize>)>,
+    // Only the OCR review pane requests paint data. It must never determine
+    // which text is searchable or which spans are eligible for insertion.
+    pub paint: Option<TextPaint>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TextPaint {
+    Visible,
+    Invisible,
+    Unknown,
+}
+
+// Describes PDF drawing instructions, not the author or origin of a text
+// layer. An invisible text object can come from any OCR tool or PDF producer.
+fn text_paint(obj: H) -> TextPaint {
+    if obj.is_null() {
+        return TextPaint::Unknown;
+    }
+    // The object is borrowed from the current text page.
+    unsafe {
+        let mode = FPDFTextObj_GetTextRenderMode(obj);
+        if mode == 3 {
+            return TextPaint::Invisible;
+        }
+        let mut active = 0;
+        if !matches!(mode, 0..=2 | 4..=6)
+            || FPDFPageObj_GetIsActive(obj, &mut active) == 0
+            || active == 0
+        {
+            return TextPaint::Unknown;
+        }
+        let mut unknown = false;
+        for stroke in [false, true] {
+            let color = match (stroke, mode) {
+                (false, 0 | 2 | 4 | 6) => FPDFPageObj_GetFillColor,
+                (true, 1 | 2 | 5 | 6) => FPDFPageObj_GetStrokeColor,
+                _ => continue,
+            };
+            let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
+            if color(obj, &mut r, &mut g, &mut b, &mut a) == 0 {
+                unknown = true;
+            } else if a > 0 {
+                return TextPaint::Visible;
+            }
+        }
+        if unknown {
+            TextPaint::Unknown
+        } else {
+            TextPaint::Invisible
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,6 +349,7 @@ enum ContentMode {
     Selection,
     Editor,
     OcrCoverage,
+    OcrReview,
 }
 
 impl Document {
@@ -295,31 +367,11 @@ impl Document {
     }
     // Recognition is always performed on the whole rendered page. Only the
     // later decision to add searchable text uses these page-space positions.
-    pub fn searchable_areas(&self, n: usize) -> Result<Vec<BoxPt>> {
-        let content = self.read_content(n, ContentMode::OcrCoverage)?;
-        let mut areas = Vec::new();
-        // PDFium returns glyphs, whereas the UI indexes UTF-16 code units.
-        let mut i = 0;
-        for ch in content.text.chars() {
-            if !ch.is_whitespace()
-                && !ch.is_control()
-                && ch != char::REPLACEMENT_CHARACTER
-                && let Some(rect) = content.boxes[i]
-            {
-                areas.push(rect);
-            }
-            i += ch.len_utf16();
-        }
-        // An earlier OCR overlay fitted a single invisible text object to
-        // each line. Its bounds also cover the spaces between narrow glyphs.
-        areas.extend(
-            content
-                .objects
-                .into_iter()
-                .filter(|o| o.hidden && !o.text.trim().is_empty())
-                .map(|o| o.bbox),
-        );
-        Ok(areas)
+    pub fn searchable_areas(&self, n: usize) -> Result<Vec<SearchArea>> {
+        Ok(self.read_content(n, ContentMode::OcrCoverage)?.coverage)
+    }
+    pub fn review_areas(&self, n: usize) -> Result<Vec<SearchArea>> {
+        Ok(self.read_content(n, ContentMode::OcrReview)?.coverage)
     }
     pub fn content(&self, n: usize, detail: bool) -> Result<Content> {
         self.read_content(
@@ -374,6 +426,7 @@ impl Document {
             text: String::new(),
             boxes: Vec::new(),
             objects,
+            coverage: Vec::new(),
         })
     }
     fn read_content(&self, n: usize, mode: ContentMode) -> Result<Content> {
@@ -386,6 +439,7 @@ impl Document {
             text: String::new(),
             boxes: Vec::new(),
             objects: Vec::new(),
+            coverage: Vec::new(),
         };
         // The text and individual object handles borrow this page.
         unsafe {
@@ -395,31 +449,10 @@ impl Document {
                 (0..=500_000).contains(&count),
                 "文字数が多すぎるため処理できません。"
             );
-            out.text.reserve(count as usize);
-            if mode != ContentMode::Text {
-                out.boxes.reserve(count as usize);
-            }
-            for index in 0..count {
-                let Some(ch) = char::from_u32(FPDFText_GetUnicode(text.0, index)) else {
-                    continue;
-                };
-                if ch == '\0' || ch == '\r' {
-                    continue;
-                }
-                out.text.push(ch);
-                if mode != ContentMode::Text {
-                    let (mut l, mut r, mut b, mut t) = (0., 0., 0., 0.);
-                    let pos = if FPDFText_GetCharBox(text.0, index, &mut l, &mut r, &mut b, &mut t)
-                        != 0
-                    {
-                        Some(to_screen.rect([l as f32, b as f32, r as f32, t as f32]))
-                    } else {
-                        None
-                    };
-                    out.boxes.extend(std::iter::repeat_n(pos, ch.len_utf16()));
-                }
-            }
-            let for_ocr = mode == ContentMode::OcrCoverage;
+            let review = mode == ContentMode::OcrReview;
+            let for_ocr = review || mode == ContentMode::OcrCoverage;
+            let mut owners = std::collections::HashMap::new();
+            let mut paints = std::collections::HashMap::new();
             if mode == ContentMode::Editor || (for_ocr && count > 0) {
                 let count = FPDFPage_CountObjects(p);
                 ensure!(
@@ -434,8 +467,11 @@ impl Document {
                         continue;
                     }
                     let hidden = FPDFTextObj_GetTextRenderMode(obj) == 3;
-                    if for_ocr && !hidden {
-                        continue;
+                    if for_ocr {
+                        owners.insert(obj, id as usize);
+                        if !hidden {
+                            continue;
+                        }
                     }
                     let Ok(bb) = bounds(obj) else { continue };
                     let source = {
@@ -452,6 +488,17 @@ impl Document {
                             .trim_end_matches('\0')
                             .to_owned()
                     };
+                    if for_ocr {
+                        if !source.trim().is_empty() {
+                            // A fitted invisible object also covers spaces between its glyphs.
+                            out.coverage.push(SearchArea {
+                                bbox: to_screen.rect(bb),
+                                glyph: None,
+                                paint: review.then_some(TextPaint::Invisible),
+                            });
+                        }
+                        continue;
+                    }
                     out.objects.push(Element {
                         id,
                         kind: "text",
@@ -459,6 +506,56 @@ impl Document {
                         text: source,
                         hidden,
                     });
+                }
+            }
+            if for_ocr {
+                out.coverage.reserve(count as usize);
+            } else {
+                out.text.reserve(count as usize);
+                if mode != ContentMode::Text {
+                    out.boxes.reserve(count as usize)
+                }
+            }
+            for index in 0..count {
+                let Some(ch) = char::from_u32(FPDFText_GetUnicode(text.0, index)) else {
+                    continue;
+                };
+                if ch == '\0' || ch == '\r' {
+                    continue;
+                }
+                if !for_ocr {
+                    out.text.push(ch)
+                }
+                if mode != ContentMode::Text {
+                    let (mut l, mut r, mut b, mut t) = (0., 0., 0., 0.);
+                    let pos = if FPDFText_GetCharBox(text.0, index, &mut l, &mut r, &mut b, &mut t)
+                        != 0
+                    {
+                        Some(to_screen.rect([l as f32, b as f32, r as f32, t as f32]))
+                    } else {
+                        None
+                    };
+                    if for_ocr {
+                        if !ch.is_whitespace()
+                            && !ch.is_control()
+                            && ch != char::REPLACEMENT_CHARACTER
+                            && let Some(bbox) = pos
+                        {
+                            let obj = FPDFText_GetTextObject(text.0, index);
+                            let object = owners.get(&obj).copied();
+                            // Also handles glyphs in nested forms, which have
+                            // no top-level object ID for editing.
+                            let paint = review
+                                .then(|| *paints.entry(obj).or_insert_with(|| text_paint(obj)));
+                            out.coverage.push(SearchArea {
+                                bbox,
+                                glyph: Some((ch, object)),
+                                paint,
+                            });
+                        }
+                    } else {
+                        out.boxes.extend(std::iter::repeat_n(pos, ch.len_utf16()));
+                    }
                 }
             }
         }
@@ -687,6 +784,9 @@ pub struct Overlay {
     pub color: Option<[u8; 3]>,
     #[serde(default)]
     pub replace: Option<i32>,
+    // Only the worker can choose an existing neighbour for a split word.
+    #[serde(skip)]
+    pub insert_at: Option<usize>,
 }
 fn validate_box(size: [f32; 2], [x, y, r, b]: BoxPt) -> Result<()> {
     ensure!(
@@ -844,7 +944,20 @@ impl Document {
             for idx in ids.into_iter().rev() {
                 remove(p, idx, 1)?;
             }
-            for l in &group {
+            // Insert missing substrings next to the original text object.
+            // Work backwards so later insertions cannot change earlier indices.
+            let mut adjacent: Vec<_> = group
+                .iter()
+                .filter_map(|l| l.insert_at.map(|i| (i, *l)))
+                .collect();
+            adjacent.sort_by_key(|&(id, _)| id);
+            for (index, line) in adjacent.into_iter().rev() {
+                let obj = font.as_ref().unwrap().text_object(doc, matrix, line)?;
+                // Like InsertObject, InsertObjectAtIndex takes ownership.
+                let obj = ManuallyDrop::new(obj);
+                unsafe { ok(FPDFPage_InsertObjectAtIndex(p, obj.0, index))? };
+            }
+            for l in group.iter().filter(|l| l.insert_at.is_none()) {
                 if !l.text.trim().is_empty() {
                     font.as_ref().unwrap().put(doc, p, matrix, l)?;
                 }
@@ -874,12 +987,14 @@ impl Document {
         ensure!(!self.protected, "保護された文書は表示専用です。");
         Ok(self._bytes.to_vec())
     }
-    pub fn pages(&self, cmd: &PageEdit, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    pub fn pages(&self, cmd: &PageEdit, bytes: Vec<u8>) -> Result<(Vec<u8>, usize)> {
         ensure!(!self.protected, "保護された文書は表示専用です。");
         if let Some(extracted) = self.apply_pages(cmd, bytes)? {
-            return Ok(extracted);
+            return Ok((extracted, cmd.pages.len()));
         }
-        save(self.handle.as_ptr())
+        let count = unsafe { FPDF_GetPageCount(self.handle.as_ptr()) };
+        ensure!((1..=MAX_PAGES).contains(&count), "ページ数が範囲外です。");
+        Ok((save(self.handle.as_ptr())?, count as usize))
     }
     pub fn print_pages(&mut self, cmd: &PageEdit, bytes: &[u8]) -> Result<()> {
         ensure!(

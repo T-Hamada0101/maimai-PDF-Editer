@@ -14,6 +14,7 @@ mod cache;
 mod preview;
 #[path = "ocr_review.rs"]
 mod review;
+pub use review::Layer;
 
 macro_rules! asset {
     ($path:literal) => {
@@ -133,8 +134,8 @@ pub struct PageResult {
 }
 
 // One recognizer belongs to one open file. A revision/page shortcut avoids
-// even rendering on repeat requests. After edits we verify the visible pixels
-// before reusing an earlier result (including a moved page or a new text layer).
+// even rendering on repeat requests and known unchanged pages. After a visual
+// edit we verify the pixels before reusing an earlier result.
 // Nothing in this cache owns a bitmap, a PDF handle or a path.
 type Fingerprint = [u8; 32];
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -151,6 +152,10 @@ pub struct Recognizer {
     pending: Option<cache::Job>,
     view: Option<PaddleEngine>,
     stamps: HashMap<(usize, usize), Fingerprint>,
+    // Only background search results are eligible for automatic embedding.
+    // A range selection or an export also caches a full page, but does not
+    // grant permission to save the rest of that page.
+    automatic: HashMap<(usize, usize), u16>,
     results: HashMap<RecognitionKey, Rc<PageResult>>,
     result_bytes: usize,
     angles: HashMap<(usize, usize), u32>,

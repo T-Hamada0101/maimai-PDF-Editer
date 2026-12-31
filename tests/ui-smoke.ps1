@@ -11,6 +11,7 @@ param(
     [string] $ProtectedPdf,
     [string] $ProtectedFixture,
     [string] $LegacyOcr,
+    [string] $OcrRegressionPython,
     [switch] $MixedAll,
     [switch] $Virtual,
     [string] $LargePdf,
@@ -38,6 +39,9 @@ function Invoke-EditorTest([string]$Name,[string]$Size,[string]$Kind,[string]$Do
     $dir=Join-Path $OutputDirectory $Name
     if (Test-Path -LiteralPath $dir) { throw "Choose a fresh test directory: $dir" }
     [void][IO.Directory]::CreateDirectory($dir)
+    if ($Kind -eq 'ocr-check-inactive') {
+        Copy-Item -LiteralPath (Join-Path $OutputDirectory 'ocr-save\full.pdf') -Destination (Join-Path $dir 'full.pdf')
+    }
     $env:PDF_EDITOR_TEST_PROFILE=$dir
     $env:PDF_EDITOR_TEST_SIZE=$Size
     $env:PDF_EDITOR_TEST_CASE=$Kind
@@ -132,6 +136,22 @@ try {
     Invoke-EditorTest 'grid-edits' '920x620' 'grid-edits'
     if ($LargePdf) { Invoke-EditorTest 'large-pages' '1024x688' 'large-pages' (Resolve-Path -LiteralPath $LargePdf).Path }
     Invoke-EditorTest 'background' '1376x888' 'background'
+    Invoke-EditorTest 'ocr-save' '920x620' 'ocr-save'
+    if ($OcrRegressionPython -and !$NavigationOnly) {
+        $scan=Join-Path $OutputDirectory 'worker\extracted.pdf'
+        foreach ($case in 'model','scope','clear','split','empty','inactive') {
+            Invoke-EditorTest "ocr-check-$case" '1100x740' "ocr-check-$case" $scan
+        }
+        Invoke-EditorTest 'ocr-check-manual' '1100x740' 'ocr-check-manual' (Join-Path $OutputDirectory 'ocr-save\full.pdf')
+        $generator=Join-Path $PSScriptRoot 'ocr-fixtures.py'
+        & $OcrRegressionPython -B $generator make $OutputDirectory
+        if ($LASTEXITCODE) { throw 'Failed to create OCR regression fixtures' }
+        foreach ($case in 'tokens','ambiguous','narrow','tail','nohint') {
+            Invoke-EditorTest "ocr-check-$case" '1100x740' "ocr-check-$case" (Join-Path $OutputDirectory "$case.pdf")
+        }
+        & $OcrRegressionPython -B $generator check $OutputDirectory
+        if ($LASTEXITCODE) { throw 'OCR regression PDF verification failed' }
+    }
     Invoke-EditorTest 'normal' '1376x888' 'full'
     Invoke-EditorTest 'small' '920x620' 'full'
     if ($ProtectedPdf) { Invoke-EditorTest 'protected-ocr' '1152x760' 'protected-ocr' (Resolve-Path -LiteralPath $ProtectedPdf).Path }
