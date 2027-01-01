@@ -376,39 +376,56 @@ pub(super) fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        mem::offset_of,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     #[test]
     fn pipe_dacl_grants_only_client_io() -> Result<()> {
         let endpoint = Endpoint::new()?;
         let (pipe, _) = listener(&endpoint)?;
-        let mut descriptor = [0usize; 128];
-        let sd = descriptor.as_mut_ptr().cast();
-        let mut bytes = 0;
-        let (mut present, mut inherited) = (0, 0);
-        let mut acl = null_mut();
-        let mut entry = null_mut();
-        unsafe {
+        // GetKernelObjectSecurity returns a self-relative descriptor. Keep all
+        // offsets inside its returned byte count, without dereferencing ACL or
+        // ACE pointers supplied through out parameters.
+        #[repr(align(4))]
+        struct Descriptor([u8; 1024]);
+        let mut descriptor = Descriptor([0; 1024]);
+        let mut needed = 0;
+        // SAFETY: The pipe is live and the writable buffer is DWORD-aligned.
+        let len = unsafe {
             check(GetKernelObjectSecurity(
                 pipe.as_raw_handle(),
                 DACL_SECURITY_INFORMATION,
-                sd,
-                size_of_val(&descriptor) as u32,
-                &mut bytes,
+                descriptor.0.as_mut_ptr().cast(),
+                descriptor.0.len() as u32,
+                &mut needed,
             ))?;
-            check(GetSecurityDescriptorDacl(
-                sd,
-                &mut present,
-                &mut acl,
-                &mut inherited,
-            ))?;
-            assert!(present != 0 && !acl.is_null());
-            assert_eq!((*acl).AceCount, 1);
-            check(GetAce(acl, 0, &mut entry))?;
-            let mask = (*entry.cast::<ACCESS_ALLOWED_ACE>()).Mask;
-            assert_eq!(mask, CLIENT_ACCESS);
-            assert_eq!(mask & FILE_CREATE_PIPE_INSTANCE, 0);
+            // Windows may leave needed at zero when the buffer was sufficient.
+            GetSecurityDescriptorLength(descriptor.0.as_mut_ptr().cast()) as usize
+        };
+        assert!(len >= size_of::<SECURITY_DESCRIPTOR_RELATIVE>());
+        let sd = &descriptor.0[..len];
+        fn word(data: &[u8], offset: usize) -> u16 {
+            u16::from_le_bytes(data[offset..offset + 2].try_into().unwrap())
         }
+        fn dword(data: &[u8], offset: usize) -> u32 {
+            u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
+        }
+        let control = word(sd, offset_of!(SECURITY_DESCRIPTOR_RELATIVE, Control));
+        let flags = SE_SELF_RELATIVE | SE_DACL_PRESENT;
+        assert_eq!(control & flags, flags);
+        let start = dword(sd, offset_of!(SECURITY_DESCRIPTOR_RELATIVE, Dacl)) as usize;
+        assert!(start >= size_of::<SECURITY_DESCRIPTOR_RELATIVE>());
+        let acl = &sd[start..];
+        let acl = &acl[..word(acl, offset_of!(ACL, AclSize)) as usize];
+        assert_eq!(word(acl, offset_of!(ACL, AceCount)), 1);
+        let ace = &acl[size_of::<ACL>()..];
+        let ace = &ace[..word(ace, offset_of!(ACE_HEADER, AceSize)) as usize];
+        assert_eq!(ace[offset_of!(ACE_HEADER, AceType)], 0); // ACCESS_ALLOWED_ACE_TYPE
+        let mask = dword(ace, offset_of!(ACCESS_ALLOWED_ACE, Mask));
+        assert_eq!(mask, CLIENT_ACCESS);
+        assert_eq!(mask & FILE_CREATE_PIPE_INSTANCE, 0);
         Ok(())
     }
 
