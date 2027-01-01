@@ -6,13 +6,15 @@
 
 - **CPU だけで日本語 OCR。** 専用 GPU はいりません。
 - **パワポ（PPTX）・HTML・TXT に書き出せます。**
-- **そこそこセキュア。** PDF の編集・変換・OCR は PC 内で完結。文書を外部サーバーに送信せず、PDF 内の JavaScript も実行しません。
+- **ローカル処理。** PDF の編集・変換・OCR は PC 内で実行し、PDF 内の JavaScript は実行しません。
+
+**0.2.2 の AI 連携** は任意です。通常起動では従来どおり単体で使えます。MCP クライアントに許可した本文・画像は、接続先の AI サービスで処理される場合があります。[設定とツール一覧](MCP.md)・[設定例](mcp.example.json) をご確認ください。
 
 PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE に全部入り。まずは気軽に落として使ってみてください。
 
 **インストーラー不要のZIP形式です。** ダウンロードした ZIP を展開し、フォルダー内の maimai-PDF-Editer.exe を起動してください。
 
-**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.1.30/maimai-PDF-Editer-v0.1.30-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
+**[Windows x64 版をダウンロード](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/download/v0.2.2/maimai-PDF-Editer-v0.2.2-windows-x64.zip)** ｜ [最新版を確認（GitHub Releases）](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/latest)
 
 ### アップデートの確認方法
 
@@ -22,9 +24,9 @@ PDF の処理エンジンも日本語 OCR モデル 2 種類も、1 個の EXE �
 
 アプリは自動で更新を確認したり、インストールしたりしません。新しい版を使うには、Windows x64 版の ZIP をダウンロードし、別のフォルダーに展開して EXE を起動してください。WebView2 ランタイムの更新・診断通信は別です。
 
-## v0.1.30 を試す
+## v0.2.2 を試す
 
-GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.1.30) から `maimai-PDF-Editer-v0.1.30-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
+GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases/tag/v0.2.2) から `maimai-PDF-Editer-v0.2.2-windows-x64.zip` をダウンロードし、展開して `maimai-PDF-Editer.exe` を起動します。
 
 [操作ガイド（PDF・全9ページ）](manual/manual.pdf) ｜ [デモ用の納品書（画像PDF）](manual/demo.pdf) ｜ [全スクリーンショット](manual/shots/)
 
@@ -63,6 +65,10 @@ GitHub の [Releases](https://github.com/T-Hamada0101/maimai-PDF-Editer/releases
 文書の権限によって利用できる機能が変わります。印刷専用の変更は印刷完了、キャンセル、文書を閉じたときに破棄します。原本を残すには、保存時に別のファイル名を指定してください。
 
 ## OCR
+
+**v0.2.2** では「伝票用 追加学習版（mixed-v1）」を選べます。範囲OCRの空欄保存、手動回転の保持、検索と共有タブの変更履歴を改善しました。
+
+**v0.2.1** では、全面OCRで空欄にした行を除いて保存すると、次回の自動OCRでもその判断を維持します。先にテキストを書き出した場合も、閲覧に戻ると自動OCRが認識結果を再利用します。切り抜き・分割の境界をまたぐ文字の削除、置換、一括置換にも対応しました。
 
 **v0.1.30 以降** は、認識範囲を指定したページや、認識結果をクリアしたページを分割すると、分割先の両ページを自動保存から除外します。文字の間隔が狭く、不足している文字の位置が分からない場合は、その単語を保留します。保存済みページの手動認識をクリアすると、その認識で増えた検索結果も消えます。PDF に保存済みの文字は残ります。
 

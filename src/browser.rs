@@ -81,7 +81,9 @@ fn source() -> String {
         "\n",
         include_str!("../tests/layout-ui.js"),
         "\n",
-        include_str!("../tests/tabs.js")
+        include_str!("../tests/tabs.js"),
+        "\n",
+        include_str!("../tests/gui-bridge.js")
     );
     #[cfg(not(feature = "ui-test"))]
     let tests = "";
@@ -98,6 +100,7 @@ fn source() -> String {
             ),
         )
         .replace("/*APP_JS*/", include_str!("../ui/app.js"))
+        .replace("/*GUI_BRIDGE_JS*/", include_str!("../ui/gui-bridge.js"))
         .replace("/*NAVIGATION_JS*/", include_str!("../ui/navigation.js"))
         .replace("/*OCR_JS*/", include_str!("../ui/ocr.js"))
         .replace("/*OCR_SAVE_JS*/", include_str!("../ui/ocr-save.js"))

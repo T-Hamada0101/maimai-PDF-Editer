@@ -359,6 +359,10 @@ impl Recognizer {
             let Some(result) = self.ready(page) else {
                 return Ok(Value::Null);
             };
+            if !q["ocrDraft"].is_null() {
+                let draft = serde_json::from_value(q["ocrDraft"].clone())?;
+                return result.find_reviewed(doc, number, term, draft);
+            }
             return result.find(doc, number, term);
         }
         let status = self.prime(doc, page, q["poll"] == true)?;

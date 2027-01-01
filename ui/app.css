@@ -64,6 +64,10 @@ svg.ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.85;s
 #title button.window{height:100%;width:46px;border-radius:0}
 #title button.close:hover{color:white;background:#d21e30}
 #title #openButton{margin-left:5px}
+#title #stopAI{margin-left:6px;color:var(--accent);background:var(--surface);border:1px solid currentColor;font-weight:600}
+#title #stopAI:hover{color:var(--danger)}
+#title .docTab.sharing [role=tab] svg{color:var(--accent)}
+#title .docTab.sharing{box-shadow:inset 0 3px var(--accent)}
 #title button svg{width:19px;height:19px}
 #title>.spring{min-width:42px}
 #title>button,#title .sep,#edition{flex:none}
@@ -548,6 +552,9 @@ dialog::backdrop{background:#15233841}
 dialog .description{margin:12px 0 20px;line-height:1.7;white-space:pre-line;user-select:text;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
 dialog .choices{justify-content:end;flex-wrap:wrap}
 dialog .choices button{min-width:90px}
+.shareOptions{display:grid;gap:9px}
+.shareOptions label{display:flex;gap:7px;align-items:center}
+.shareOptions input[readonly]{width:100%;font:14px Consolas,monospace;user-select:all}
 dialog:has(.aboutInfo){width:min(592px,94vw)}
 dialog:has(.aboutInfo) .description{margin-top:8px;max-height:calc(100vh - 166px)}
 .aboutInfo{display:grid;gap:10px}

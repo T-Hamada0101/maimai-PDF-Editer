@@ -2,12 +2,16 @@
 mod browser;
 mod config;
 mod dialogs;
+mod edit_api;
 mod engine;
 mod export;
 mod font;
+mod gui_bridge;
 mod host;
 mod layout;
+mod mcp;
 mod ocr;
+mod ocr_session;
 mod output;
 mod pdf;
 mod print_edits;
@@ -39,6 +43,13 @@ fn eval_ocr(args: &[String]) -> anyhow::Result<()> {
 #[cfg(feature = "ui-test")]
 mod checks;
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        if let Err(err) = mcp::serve(std::env::args_os().skip(2)) {
+            eprintln!("MCP: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--pdf-worker") {
         if sandbox::serve().is_err() {
             std::process::exit(2)

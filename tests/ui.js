@@ -99,6 +99,14 @@ async function runChecks(){
   };
   try{
     checkProtection();
+    if(state.settings.test==='clipped-text'){
+      await checkClippedText(assert);
+      await testStage('done');return;
+    }
+    if(state.settings.test==='gui-bridge'){
+      await checkGUIBridge(assert,shot);
+      await testStage('done');return;
+    }
     if(state.settings.test==='ocr-save'){
       await checkOCRSave(assert,shot);
       await testStage('done');return;
@@ -155,7 +163,7 @@ async function runChecks(){
       for(const selector of ['model','exportModel']){
         const choice=$(selector);
         assert(choice.value==='standard'&&choice.options.length===2&&
-          choice.options[1].textContent==='追加学習版（mixed-v1）','OCR selector '+selector);
+          choice.options[1].textContent==='伝票用 追加学習版（mixed-v1）','OCR selector '+selector);
       }
       const about=actions.about(),dialog=$('dialog'),body=$('dialogMessage');
       assert($('dialogTitle').textContent===product+'　v'+version&&body.innerText.includes(copyright)&&
@@ -344,6 +352,7 @@ async function runChecks(){
       await waitUntil(()=>background.current===6&&!background.running,'visible page');
       actions.toggleIndex();
       await actions.ocrHere();
+      await waitUntil(()=>background.automatic.has(6)&&!background.current,'joined automatic job');
       assert(ocr.pages.get(6)?.cached&&background.done.has(6),'running job repeated');
       const doneBefore=new Set(background.done);
       $('model').value='mixed-v1';$('model').dispatchEvent(new Event('change'));
@@ -359,7 +368,7 @@ async function runChecks(){
       actions.toggleIndex();
       await waitUntil(()=>!background.current,'pause before close');
       const info=await request('ocrStatus',indexOptions());
-      assert(info.pages.length===background.done.size&&info.bytes===background.bytes,'cache metadata');
+      assert(info.automatic.length===background.done.size&&info.bytes===background.bytes,'cache metadata');
       await testStage('index pages '+info.pages.length+' bytes '+info.bytes);
       await shot('index-paused');
       actions.toggleIndex();
@@ -835,8 +844,9 @@ async function runChecks(){
       await chooseLine(added.find(l=>l.text.includes(target)));
       assert(!$('lineEdit').disabled,'OCR of the image must be correctable');
       await shot('mixed');
-      assert(background.done.has(4),'manual recognition not searchable');
-      const beforeApply=await request('ocrFind',{...recognitionOptions(4,model()),term:tech?'ＴＥＣＨ ｎｏｓ':target});
+      const ocrSearch=searchOCRScope(4);
+      assert(ocrSearch.manual&&background.done.has(4)===background.automatic.has(4),'manual recognition changed automatic progress');
+      const beforeApply=await request('ocrFind',{page:4,ocrSearch,term:tech?'ＴＥＣＨ ｎｏｓ':target});
       assert(beforeApply.length===added.length&&beforeApply.every(h=>h.ocr&&h.boxes.length&&h.display.includes(target)),'mixed native/scan matches before apply');
       await clearOCR();toast('');
       assert(ocrRows().length===0&&!$('lineEdit').value,'failed to clear list');
@@ -860,6 +870,9 @@ async function runChecks(){
         assert(edit.item&&!$('imageAreaOCR').hidden,'missing selection shortcut');
         await actions.ocrImageArea();
         assert(ocr.pages.get(4)?.cached&&ocr.pages.get(4).region&&ocrRows().length===1&&ocr.line.text.trim()===target,'selection did not use page result');
+        assert((await exportOCRRows(4,'standard')).rows.length===1,'export widened the selected image');
+        await actions.ocrHere(); // The file assertions below cover both images on the page.
+        assert(ocrRows().filter(canAddOCR).length===added.length,'whole-page draft not restored');
       }
       await changeMode('convert');chooseFormat('txt');$('exportRange').value='4';
       assert(!$('withImages').checked&&$('imageMode').value==='figures'&&$('imageModeOption').hidden,'image option default');

@@ -311,6 +311,10 @@ async function checkNavigation(assert,shot){
       ['ㄱㅏkeyword','key',2,5],['가keyword','key',2,5],['각keyword','key',2,5],['ㄱㅏ','가',0,2]]){
       const [hit]=matches(text,key);
       assert((hit?.start??-1)===start&&(hit?.end??-1)===end,'normalization or UTF-16 offsets');
+      const [shared]=await request('searchHits',{page:1,text,term:key,limit:1});
+      assert((shared?.start??-1)===start&&(shared?.end??-1)===end&&
+        shared?.display===hit?.display&&shared?.markStart===hit?.markStart&&shared?.markEnd===hit?.markEnd,
+        'native and local search offsets or excerpts disagree');
     }
     keyPress($('viewport'),'F10');
     assert(!menu.hidden&&menu.contains(document.activeElement)&&$('menuButton').getAttribute('aria-expanded')==='true','menu keyboard');
@@ -423,4 +427,45 @@ async function checkNavigation(assert,shot){
   assert(!state.doc.dirty&&!state.doc.undo,'navigation changed document');
   await closeDoc();
   assert(!searchJob&&!nativeText.size&&!textBytes&&!images.size&&!thumbLists.length,'retained document state');
+}
+
+// The bundled demo is image-only. Add our own visible text, then cross the
+// crop and split edges with it. Exercise the form's validation and real undo.
+async function checkClippedText(assert){
+  await background.initial;
+  if(!background.paused)toggleIndex();
+  const [width]=points(),center=width/2;
+  await mutate('overlay',{textEdit:{page:1,action:'add',text:'Alpha Beta',bbox:[center-80,50,center+80,72]}});
+  await mutate('pages',{action:'crop',pages:[1],margins:[center,0,0,0]});
+  await changeMode('text');
+  const rows=async page=>(await request('content',{page})).objects;
+  const apply=$('textForm').querySelector('[data-act=applyObj]');
+  const input=value=>{
+    $('objectText').value=value;$('objectText').dispatchEvent(new Event('input'));
+    assert(!apply.disabled&&$('textBoundsWarning').hidden,'clipped source blocked by form');
+  };
+  const expected=edit.item.bbox[0];
+  assert(expected<-79,'source must cross the crop edge');
+  input('Edited');
+  updateBox('text',0,expected-3);
+  assert(apply.disabled&&!$('textBoundsWarning').hidden,'off-page destination accepted');
+  actions.clearBox();input('Edited');
+  await actions.applyObj();
+  const edited=(await rows(1))[0];
+  assert(edited.text==='Edited'&&Math.abs(edited.bbox[0]-expected)<.1,'text moved into view');
+  await actions.undo();
+  input('');
+  const remove=actions.applyObj();
+  await chooseSave('削除');await remove;
+  assert(!(await rows(1)).length,'deletion left clipped text behind');
+  await actions.undo();await actions.undo();
+  await mutate('pages',{action:'split',pages:[1],vertical:true,reverse:false,fraction:.5});
+  await actions.replaceMode();
+  $('replaceFrom').value='Alpha';$('replaceTo').value='Omega';
+  const batch=actions.replaceAll();
+  await chooseSave('置換');await batch;
+  for(const page of [1,2])assert((await rows(page))[0].text==='Omega Beta','split batch missed page '+page);
+  await actions.undo();
+  for(const page of [1,2])assert((await rows(page))[0].text==='Alpha Beta','split replacement undo '+page);
+  await testStage('PASS clipped text form, crop, split, bulk edit and undo');
 }

@@ -19,6 +19,7 @@
     <button id="tabsForward" data-i="next" title="右のタブを表示" hidden></button>
   </div>
   <button data-act="open" id="openButton" data-i="folder" title="PDF を開く  Ctrl+O" aria-keyshortcuts="Control+O">開く</button>
+    <button data-act="stopAI" id="stopAI" data-i="x" hidden>AI 連携を停止</button>
   <div class="spring"></div><span id="edition">@PRODUCT_NAME@</span>
   <button data-act="minimize" data-i="min" title="最小化" class="window"></button>
   <button data-act="maximize" data-i="max" title="最大化 / 元に戻す" class="window"></button>
@@ -170,6 +171,7 @@
     <p><strong>変換</strong>　元の配置で閲覧するなら HTML、本文や図を編集するなら PPTX を選びます。TXT は画像内の文字も OCR で読み取ります。対象ページと保存先を決めてから処理します。</p>
     <p><strong>簡易出力</strong>　Word・Excel・画像や原稿忠実の PPTX は「簡易出力」を開いて選びます。「画像も書き出す」をオンにすると、不要な図を青い枠で除外できます。</p>
     <p><strong>保護された PDF</strong>　OCR は画面での確認用です。印刷専用の一時変更は印刷後やキャンセル時に破棄します。</p>
+      <p><strong>AI 連携（MCP）</strong>　メニューから表示中のタブに限って許可できます。編集は別名保存まで原本に影響しません。停止するには画面上部の「AI 連携を停止」を押します。</p>
   </div>
 </template>
 </div>
@@ -178,6 +180,7 @@
 /*TABS_JS*/
 function createEditor(tab){
 /*APP_JS*/
+/*GUI_BRIDGE_JS*/
 /*NAVIGATION_JS*/
 /*OCR_JS*/
 /*OCR_SAVE_JS*/

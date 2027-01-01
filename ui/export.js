@@ -28,7 +28,7 @@ function initExport(){
         <div id="simpleFormats" role="group" aria-label="簡易出力の形式"></div>
         <div class="note" id="formatNote"></div>
         <label id="ocrOption" hidden title="書き出すページだけを認識し、既存文字と重ならない行を本文に追加します。同じ条件の認識結果はファイルを閉じるまで再利用します。"><input id="withOCR" type="checkbox">画像内の文字も OCR</label>
-        <label id="modelOption" hidden title="簡易出力用の設定です。検索用 OCR のモデルは変わりません。">認識モデル<select id="exportModel"></select></label>
+        <label id="modelOption" hidden title="手動認識したページにはその範囲と訂正を使います。この設定は下書きのないページに適用します。">認識モデル<select id="exportModel"></select></label>
         <div class="row" id="imagesOption" hidden><label title="本文中の写真・図は、青い枠をクリックして除外・復帰できます。"><input type="checkbox" id="withImages">画像も書き出す</label><span class="spring"></span><span id="artSummary" class="note" role="status"></span></div>
         <label id="imageModeOption" hidden>画像の範囲<select id="imageMode"><option value="figures">本文中の写真・図</option><option value="pages">ページ全体</option></select></label>
         <label id="dpiOption" hidden>出力解像度<select id="exportDpi"><option>96 dpi</option><option selected>150 dpi</option><option>200 dpi</option><option>240 dpi</option><option>300 dpi</option></select></label>
@@ -241,6 +241,15 @@ function startConvert(){
   if(!artwork.fixedRange)$('exportRange').value=pageSpec(state.pages.size>1?sortedSelection():allPages());
   refreshExport();
 }
+async function exportOCRRows(page,exportModel){
+  // A reviewed page keeps its scope, corrections and orientation.
+  // The export model is only a default for unreviewed pages.
+  const draft=!ocr.applied&&ocr.pages.get(page);
+  const result=draft||await readOCR(recognitionOptions(page,exportModel));
+  if(result.coverageError)throw new Error(page+' ページの既存文字を確認できません。'+result.coverageError);
+  const rows=draft?draft.lines:result.lines.map((l,index)=>({...l,index}));
+  return {rows:rows.filter(canAddOCR),reused:!!draft||result.cached};
+}
 async function writeExport(){
   if(!editable())return;
   const pages=parsePages($('exportRange').value),fmt=format,recognized={};
@@ -268,15 +277,9 @@ async function writeExport(){
         for(const [i,n] of pages.entries()){
           if(task.cancel)return;
           busyInfo('書き出し用OCR　'+(i+1)+' / '+pages.length+'（原稿 '+n+' ページ）');
-          const opts=recognitionOptions(n,exportModel);
-          const draft=currentDraft(opts);
-          if(draft&&!draft.lines.some(l=>l.unchecked)){
-            recognized[n]=exportText(draft.lines.filter(canAddOCR),n);reused++;continue;
-          }
-          const result=await readOCR(opts);
-          if(result.cached)reused++;
-          if(result.coverageError)throw new Error(n+' ページの既存文字を確認できません。'+result.coverageError);
-          recognized[n]=exportText(result.lines.map((l,index)=>({...l,index})).filter(canAddOCR),n);
+          const result=await exportOCRRows(n,exportModel);
+          if(result.reused)reused++;
+          recognized[n]=exportText(result.rows,n);
         }
       }
       if(task.cancel)return;

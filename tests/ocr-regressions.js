@@ -5,9 +5,7 @@ async function checkOCRRegression(assert,scenario){
   const waitReady=()=>waitForUI(()=>background&&!background.checking&&!background.current&&
     background.done.size===total(),'OCR completed for '+model(),95000);
   const status=async()=>{
-    const drafts=layerDrafts(true);
-    if(!drafts.length)return {lines:0,complete:0};
-    const info=await request('ocrPlan',{drafts});
+    const info=await request('ocrPlan',{ocrState:snapshotOCR({automatic:true}),withAutomatic:true});
     await native('cancelOcrSave',{ticket:info.ticket});
     return info;
   };
@@ -28,6 +26,55 @@ async function checkOCRRegression(assert,scenario){
   const pass=message=>testStage('PASS '+scenario+' '+message);
   await background.initial;
   assert(!state.doc.protected&&$('includeOCR').checked&&state.settings.askAutoOCR,'missing save defaults');
+  if(scenario==='cache'){
+    // Export before the first idle tick. The raw result can be reused by
+    // automatic OCR but cannot publish a search index by itself.
+    await changeMode('convert');
+    await chooseFormat('txt',false);
+    assert(!background.paused&&!background.current&&!background.done.size,'expected a fresh queue');
+    const output=await writeExport();
+    assert(output?.output.bytes>100,'no TXT output');
+    const info=await request('ocrStatus',indexOptions());
+    assert(info.pages.join()==='1'&&!info.automatic.length,'wrong export model or automatic promotion');
+    assert(!background.done.size&&nextIndexPage(background)===1&&!layerDrafts(true).length,'export consumed automatic OCR');
+    await scanSearch('果樹園');
+    assert(!state.hits.length,'export-only cache became searchable');
+    const send=native,primes=[];
+    native=async(op,body,files)=>{
+      const reply=await send(op,body,files);
+      if(op==='ocrPrime')primes.push(reply.status);
+      return reply;
+    };
+    try{
+      await changeMode('read');await waitReady();
+      await waitForUI(()=>state.hits.length===1,'automatic result missing from active search');
+    }finally{native=send}
+    assert(background.automatic.has(1)&&layerDrafts(true).length===1,'automatic candidate missing');
+    // A fresh inference always starts with "pending". Reuse is ready
+    // immediately, even though the automatic index itself consumes memory.
+    assert(primes.join()==='ready'&&(await request('ocrStatus',indexOptions())).automatic.join()==='1',
+      'export cache was not reused '+primes);
+    actions.closeSearch();
+    await save();await reopen();
+    const text=await read(1);
+    assert(text.includes('果樹園')&&text.length>100,'missing OCR text after TXT export');
+    return pass('TXT before automatic OCR, one indexed page, saved and reopened '+text.length+' characters');
+  }
+  if(scenario==='omission'){
+    await changeMode('ocr');await waitReady();
+    const before=await status();
+    await recognize([1]);
+    const term='果樹園',row=ocr.flat.find(l=>canAddOCR(l)&&l.text.includes(term));
+    assert(row,'missing demo row');
+    await chooseLine(row);
+    $('lineEdit').value='';$('lineEdit').dispatchEvent(new Event('input'));
+    const after=await status();
+    assert(after.complete===1&&after.lines===before.lines-1&&after.lines>0,'omission lost the completion marker');
+    await save();await reopen();
+    await scanSearch(term);
+    assert(!state.hits.length&&!(await read(1)).includes(term),'omitted text returned on reopen');
+    return pass('omitted one row, saved '+after.lines+' rows, skipped automatic recognition');
+  }
   if(scenario==='inactive'){
     await waitForUI(()=>background.current===1&&!background.running,'first pending request');
     await openDoc();
@@ -226,7 +273,13 @@ async function checkOCRRegression(assert,scenario){
     await actions.undo();excluded(1);
     await actions.redo();excluded(1,2);
     await actions.undo();
-    await split([1]);await waitReady();
+    await split([1]);await background.initial;
+    assert(background.skipped.size===2&&!nextIndexPage(background)&&background.automatic.has(3),
+      'split halves returned to the automatic queue');
+    // Re-enable both, then exclude again after publishing genuine indices.
+    for(const page of [1,2])await handleBridgeOCR('ocrExclude',{page,excluded:false});
+    await waitReady();
+    for(const page of [1,2])await handleBridgeOCR('ocrExclude',{page,excluded:true});
     assert(background.automatic.size===3&&layerDrafts(true).map(d=>d.page).join()==='3','split halves returned to automatic save');
     await save();
     assert(state.doc.ocrSaved.join()==='3'&&!(await read(1))&&!(await read(2))&&(await read(3)).length>100,'wrong split text saved');
@@ -246,6 +299,38 @@ async function checkOCRRegression(assert,scenario){
   }
   assert(scenario==='scope'||scenario==='clear','unknown regression '+scenario);
   const clear=scenario==='clear';
+  if(!clear){
+    // Exercise the authorized-tab adapter against a real worker. The
+    // named-pipe grant and handshake are tested separately by the host.
+    const opts=recognitionOptions(1,model());
+    const page=await request('ocr',opts);
+    const region=page.lines[0].bbox;
+    const denied=async fn=>{try{await fn();return false}catch{return true}};
+    assert(recognitionKey({...opts,manual:90,orient:true})!==recognitionKey({...opts,manual:undefined,orient:true}),
+      'fixed angle was treated as automatic');
+    const result=await handleBridgeOCR('ocrRecognize',{...opts,region});
+    assert(result.lines.length===1&&ocr.flat.length===1&&ocr.pages.get(1).region,'bridge region not isolated');
+    assert(await denied(()=>handleBridgeOCR('ocrRecognize',opts)),'full-page request replaced the region');
+    const index=ocr.flat[0].index,original=ocr.flat[0].text,term='OCRTESTDRAFT6642';
+    await handleBridgeOCR('ocrCorrect',{page:1,index,text:term});
+    const listed=await handleBridgeOCR('ocrList',{page:1});
+    assert(listed.modified&&listed.pages[0].lines[0].text===term,'bridge correction missing from list');
+    const exported=await exportOCRRows(1,model()==='standard'?'mixed-v1':'standard');
+    assert(exported.reused&&exported.rows.length===1&&linesText(exported.rows)===term,
+      'export model widened scope or discarded correction');
+    await scanSearch(term);
+    const matches=()=>state.hits.filter(h=>h.page===1&&h.ocr).length;
+    assert(matches()===1,'corrected draft not searchable');
+    const edit=value=>{$('lineEdit').value=value;$('lineEdit').dispatchEvent(new Event('input'))};
+    edit('画面で訂正');
+    await waitForUI(()=>!matches(),'previous correction remained searchable');
+    assert(await denied(()=>handleBridgeOCR('ocrCorrect',{page:1,index,text:'AI'})),
+      'live human correction was overwritten');
+    assert(await denied(()=>handleBridgeOCR('ocrClear',{page:1})),'live human correction was cleared');
+    actions.closeSearch();edit(original);
+    await handleBridgeOCR('ocrClear',{page:1});
+    assert(!ocr.pages.has(1)&&excludedAuto.has(1),'bridge clear widened automatic saving');
+  }
   await selectOne(1);
   if(clear){
     // An unsaved scan still has an automatic full-page search index.

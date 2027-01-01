@@ -1,5 +1,15 @@
 // The real worker, file writer and WebView2, with the picker redirected to
 // fixed output names under a fresh test profile by the test-only host.
+// Synchronous view for assertions only. Planning and saving both call Rust.
+function layerDrafts(withAutomatic){
+  const data=snapshotOCR({automatic:withAutomatic});
+  if(!data)return [];
+  const items=data.manual.map(item=>item.draft);
+  for(const opts of data.automatic||[]){
+    if(!background.saved.has(opts.page)&&!excludedAuto.has(opts.page))items.push(opts);
+  }
+  return items.sort((a,b)=>a.page-b.page);
+}
 async function chooseSave(label){
   const modal=document.getElementById('dialog');
   await waitForUI(()=>modal.open,'save confirmation: '+label,15000);
@@ -107,6 +117,9 @@ async function checkOCRSave(assert,shot){
   starts.length=0;
   await clearOCR();await changeMode('pages');await actions.rotateRight();
   assert(state.doc.ocrSaved.length===7&&!state.doc.ocrSaved.includes(1),'changed page still complete');
+  await background.initial;
+  assert(background.skipped.has(1)&&!nextIndexPage(background)&&!starts.length,'cleared page re-indexed before re-enable');
+  await handleBridgeOCR('ocrExclude',{page:1,excluded:false});
   await waitForUI(()=>background.done.size===8&&!background.current,'automatic OCR of modified page',30000);
   assert(starts.length===1&&starts[0]===1,'wrong pages automatically recognized after edit');
   await openDoc();

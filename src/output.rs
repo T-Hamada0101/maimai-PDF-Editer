@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     ptr::null,
     time::SystemTime,
 };
@@ -33,8 +33,8 @@ pub fn available_name(dir: &Path, stem: &str, ext: &str) -> io::Result<String> {
     Err(io::Error::other("空いているファイル名がありません。"))
 }
 
-#[derive(PartialEq, Eq)]
-struct FileStamp {
+#[derive(PartialEq, Eq, Clone)]
+pub(crate) struct FileStamp {
     volume: u32,
     index: u64,
     created: u64,
@@ -48,6 +48,12 @@ impl FileStamp {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .context("上書き先を確認できません。")?;
+        Self::from_file(&file, true)
+    }
+    pub(crate) fn snapshot(file: &File) -> Result<Self> {
+        Self::from_file(file, false)
+    }
+    fn from_file(file: &File, writable: bool) -> Result<Self> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: the file owns the handle for this call.
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
@@ -58,7 +64,7 @@ impl FileStamp {
             "リンクやフォルダーを上書きできません。別の名前を指定してください。"
         );
         ensure!(
-            info.dwFileAttributes & FILE_ATTRIBUTE_READONLY == 0,
+            !writable || info.dwFileAttributes & FILE_ATTRIBUTE_READONLY == 0,
             "読み取り専用のファイルです。別の名前を指定してください。"
         );
         let pair = |hi: u32, lo: u32| (u64::from(hi) << 32) | u64::from(lo);
@@ -78,12 +84,37 @@ impl FileStamp {
     }
 }
 
+/// Null-terminated extended-length form for raw Win32 calls. Unlike std::fs,
+/// ReplaceFileW does not lift the MAX_PATH limit by itself, and it also needs
+/// room for its own temporary name next to the destination.
+fn extended_path(path: &Path) -> io::Result<Vec<u16>> {
+    // Extended paths skip Win32 normalization, so normalize first.
+    let path = std::path::absolute(path)?;
+    let (prefix, skip) = match path.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(..) => (r"\\?\UNC\", 2),
+            _ => ("", 0), // already verbatim, or a device path
+        },
+        _ => ("", 0),
+    };
+    Ok(prefix
+        .encode_utf16()
+        .chain(path.as_os_str().encode_wide().skip(skip))
+        .chain([0])
+        .collect())
+}
+
 pub struct Output {
     path: PathBuf,
     original: Option<FileStamp>,
 }
 
 impl Output {
+    pub(crate) fn matches(&self, stamp: &FileStamp) -> bool {
+        self.original.as_ref() == Some(stamp)
+    }
+
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -142,9 +173,9 @@ impl Output {
     }
 
     fn replace(&self, staging: &Path, original: &FileStamp) -> Result<()> {
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-        let destination = wide(&self.path);
-        let replacement = wide(staging);
+        let wide = |p: &Path| extended_path(p).context("保存先が不正です。");
+        let destination = wide(&self.path)?;
+        let replacement = wide(staging)?;
         ensure!(
             FileStamp::read(&self.path).as_ref().ok() == Some(original),
             "確認後に保存先が変更されました。上書きせずに中止しました。保存先をもう一度選んでください。"
@@ -202,6 +233,55 @@ mod tests {
         fs::remove_file(dir.join("取説 v2.1_本文.TXT")).unwrap();
         fs::remove_file(dir.join("取説 v2.1_本文 (2).txt")).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn extended_path_handles_disk_unc_and_verbatim() {
+        for (input, expected) in [
+            (r"C:\a/x\..\b.pdf", "\\\\?\\C:\\a\\b.pdf\0"),
+            (
+                r"\\server\share\b.pdf",
+                "\\\\?\\UNC\\server\\share\\b.pdf\0",
+            ),
+            (r"\\?\C:\a\b.pdf", "\\\\?\\C:\\a\\b.pdf\0"),
+        ] {
+            let wide = extended_path(Path::new(input)).unwrap();
+            assert_eq!(String::from_utf16(&wide).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn long_path_replace_succeeds_and_cleans_up_on_failure() {
+        let root = folder("long");
+        let dir = root.join("d".repeat(60));
+        fs::create_dir(&dir).unwrap();
+        let dir_len = dir.as_os_str().encode_wide().count();
+        for len in [235, 236, 248, 260, 300] {
+            let path = dir.join(format!("{}.pdf", "a".repeat(len - dir_len - 5)));
+            assert_eq!(path.as_os_str().encode_wide().count(), len);
+            fs::write(&path, b"original").unwrap();
+            let created = fs::metadata(&path).unwrap().created().unwrap();
+            let target = Output::overwrite_candidate(path.clone()).unwrap();
+
+            let busy = File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            assert!(target.write(|f| f.write_all(b"new")).is_err());
+            drop(busy);
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+            target.write(|f| f.write_all(b"new")).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            // ReplaceFileW carries over the destination's metadata.
+            assert_eq!(fs::metadata(&path).unwrap().created().unwrap(), created);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

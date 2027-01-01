@@ -1,83 +1,70 @@
-// The tab owns the draft and native session. The active tab owns the modal
-// even when the user closes a different tab or quits with multiple PDFs.
+// The Rust session decides which drafts carry across edits and which
+// cached pages can be saved. Keep only the view data for retained ids here.
 const excludedAuto=new Set();
 const reviewHistory=new Map();
+let nextReviewId=0;
 
 function losesCorrections(op,body){
   if(!ocrModified())return false;
-  const affected=new Set(op==='image'?[body.page]:op==='overlay'?body.lines.map(l=>l.page):
+  const affected=new Set(op==='image'?[body.page]:op==='overlay'?
+    (body.textEdit?[body.textEdit.page]:body.lines.map(l=>l.page)):
     ['delete','split','rotate','crop'].includes(body.action)?body.pages:[]);
   return ocr.flat.some(l=>affected.has(l.page)&&changed(l));
 }
 
-// Each edit stores the worker's new-to-old page map and only the drafts
-// detached by that edit. Unchanged pages carry the *latest* selection in
-// either direction, including a clear (null) made after moving the page.
-function carryReview(op,meta,committing=false,body={}){
-  const back=op==='undo',key=back?state.doc.rev:meta.rev;
-  const current=new Map();
-  for(const page of excludedAuto)current.set(page,null);
-  if(!ocr.applied)for(const [page,r] of ocr.pages)current.set(page,r);
-  let link=reviewHistory.get(key);
-  if(!back&&op!=='redo'){
-    const origins=meta.ocrOrigins||allPages();
-    // A successfully applied layer consumes its drafts, even though its
-    // invisible text need not invalidate the worker's pixel cache.
-    if(committing)for(const page of ocr.pages.keys())origins[page-1]=null;
-    // Split halves have no reusable geometry in ocrOrigins. Keep the
-    // source page numbers separately so only the opt-out crosses a split.
-    const split=op==='pages'&&body.action==='split'?[...new Set(body.pages)].sort((a,b)=>a-b):[];
-    link={origins,split,sameSize:origins.length===total(),detached:new Map()};
-    reviewHistory.set(key,link);
-  }
-  const next=link.detached;
-  if(!back)link.split.forEach((source,offset)=>{
-    if(!current.has(source))return;
-    // Each earlier split added one page. On redo, prefer any explicit
-    // selection made on the individual half before undoing the split.
-    const first=source+offset;
-    for(const child of [first,first+1])if(!next.has(child))next.set(child,null);
-  });
-  link.origins.forEach((old,i)=>{
-    if(!old){
-      // A rotated/cropped or otherwise changed page has no reusable boxes.
-      // Keep the opt-out rather than silently widening a limited selection.
-      if(link.sameSize&&current.has(i+1)&&!next.has(i+1))next.set(i+1,null);
-      return;
-    }
-    const from=back?i+1:old,to=back?old:i+1;
-    if(current.has(from)){next.set(to,current.get(from));current.delete(from)}
-  });
-  // Explicit Apply updates its on-screen geometry in place.
-  link.detached=committing&&op==='overlay'?structuredClone(current):current;
-  const keep=new Set([meta.rev,...meta.ocrHistory]);
-  for(const rev of reviewHistory.keys())if(!keep.has(rev))reviewHistory.delete(rev);
-  const restore=[];
-  excludedAuto.clear();
-  for(const [page,r] of next){
-    excludedAuto.add(page);
-    if(!r)continue;
-    r.page=page;r.opts={...r.opts,page};
-    for(const l of r.lines)l.page=page;
-    restore.push(r);
-  }
-  return restore;
+function snapshotDraft(r){
+  const edits={};
+  for(const l of r.lines)if(canAddOCR(l)&&changed(l))edits[l.index]={text:l.text,visible:l.visible};
+  return {...r.opts,edits};
 }
 
-function layerDrafts(withAutomatic){
-  const drafts=new Map();
+// A single-page search must not copy all of the document's drafts.
+function searchOCRScope(page){
+  const item=!ocr.applied&&ocr.pages.get(page);
+  return {manual:item?snapshotDraft(item):undefined,
+    automatic:background?.automatic.has(page)?recognitionOptions(page,model()):undefined};
+}
+
+// Most commands need just the scope and sparse edits. Only a bridge
+// list/correct needs the original row data for the requested page(s).
+function snapshotOCR({automatic=false,details=false,page}={}){
+  if(!state.doc||state.doc.protected||!state.doc.extract)return;
+  const manual=[];
   if(!ocr.applied)for(const r of ocr.pages.values()){
-    const edits={};
-    for(const l of r.lines){
-      if(canAddOCR(l)&&changed(l))edits[l.index]={text:l.text,visible:l.visible};
+    const pending=r.lines.some(l=>canAddOCR(l)&&l.text.trim());
+    const item={id:r.reviewId??=++nextReviewId,draft:snapshotDraft(r),pending};
+    if(details&&(page==null||page===r.page)){
+      item.result={page:r.page,model:r.model,angle:r.angle,ms:r.ms,cached:r.cached,
+        coverageError:r.coverageError,lines:r.lines.map(l=>({
+          index:l.index,text:l.original,angle:l.angle,bbox:l.bbox,confidence:l.confidence,
+          existing:l.existing,pdfPaint:l.pdfPaint,unchecked:l.unchecked,continuation:l.continuation
+        }))};
     }
-    drafts.set(r.page,{...r.opts,edits});
+    manual.push(item);
   }
-  if(withAutomatic&&background)for(const page of background.automatic){
-    if(!background.saved.has(page)&&!excludedAuto.has(page)&&!drafts.has(page))
-      drafts.set(page,recognitionOptions(page,model()));
+  const result={manual,excluded:[...excludedAuto]};
+  if(automatic)result.automatic=background?[...background.automatic].map(n=>recognitionOptions(n,model())):[];
+  return result;
+}
+
+function carryReview(op,meta,committing=false){
+  const review=meta.ocrReview;
+  delete meta.ocrReview;
+  const rows=new Map(reviewHistory);
+  if(!ocr.applied)for(const r of ocr.pages.values()){
+    // Explicit Apply rotates on-screen boxes after this hook.
+    rows.set(r.reviewId,committing&&op!=='save'?structuredClone(r):r);
   }
-  return [...drafts.values()].sort((a,b)=>a.page-b.page);
+  reviewHistory.clear();
+  for(const id of review.detached)reviewHistory.set(id,rows.get(id));
+  excludedAuto.clear();
+  for(const page of review.excluded)excludedAuto.add(page);
+  return review.manual.map(([page,id])=>{
+    const r=rows.get(id);
+    r.page=page;r.opts={...r.opts,page};
+    for(const l of r.lines)l.page=page;
+    return r;
+  });
 }
 
 async function setAskAutoOCR(enabled){
@@ -94,7 +81,7 @@ async function saveDocument(closing,owner){
   if(!doc||doc.protected)return closing;
   const include=$('includeOCR').checked;
   const manual=hasPendingOCR();
-  const onlyAuto=!doc.dirty&&!manual&&!editModified();
+  const onlyAuto=!doc.dirty&&!manual&&!editModified()&&!ocrModified();
   if(closing&&onlyAuto&&(!include||!state.settings.askAutoOCR))return true;
   const visible=!ocr.applied&&ocr.flat.some(l=>canAddOCR(l)&&l.visible&&l.text.trim());
   // Replacing the active revision must not discard unrelated pending input.
@@ -114,8 +101,9 @@ async function saveDocument(closing,owner){
           await owner.busy('認識結果を確認しています…',()=>refreshIndex(background));
           paintIndex();
         }
-        const drafts=layerDrafts(true);
-        if(drafts.length)plan=await owner.busy('既存文字の位置を確認しています…',()=>request('ocrPlan',{drafts}));
+        const ocrState=snapshotOCR({automatic:true});
+        if(ocrState&&(ocrState.manual.length||ocrState.automatic.length))
+          plan=await owner.busy('既存文字の位置を確認しています…',()=>request('ocrPlan',{ocrState,withAutomatic:true}));
       }catch(e){
         const answer=await owner.promptUser('透明文字を準備できませんでした',doc.file+'\n\n'+e.message+'\n未反映の OCR 結果は保存されません。',
           closing?['キャンセル','保存せず閉じる','追加せず保存']:['キャンセル','追加せず保存']);
@@ -129,7 +117,8 @@ async function saveDocument(closing,owner){
     const skipped=plan?.skipped||[];
     const uncertain=plan?.uncertain||[];
     if(closing&&!rows&&!unsaved()&&!plan?.failed)return true;
-    let useLayer=!!(rows||plan?.complete);
+    // Reviewed blanks need the ticket even when no line is added.
+    let useLayer=!!(rows||plan?.complete||plan?.ticket&&ocrModified());
     let mute;
     if(!plan?.failed&&(closing||rows||skipped.length||uncertain.length||plan?.noHint)){
       const panel=el('div','saveSummary');
@@ -139,7 +128,7 @@ async function saveDocument(closing,owner){
         if(doc.dirty)panel.append(el('div','','反映済みの編集も一緒に保存します。'));
         panel.append(el('div','','既存の文字と重なる箇所は除き、紙面の見た目と向きは維持します。'));
         if(plan.complete)panel.append(el('div','',plan.complete+' ページは次回から自動OCRを省略します。'));
-        if(background&&(background.current||background.done.size<total()))
+        if(background&&(background.current||background.done.size<indexTarget(background)))
           panel.append(el('div','','認識が終わった範囲だけを保存します。'));
       }else if(closing){
         panel.append(el('div','','未保存の変更があります。'));
@@ -164,7 +153,8 @@ async function saveDocument(closing,owner){
     }
     const r=await owner.busy('PDF を保存しています…',()=>request('save',{
       suggestion:stem()+(useLayer&&rows?'_検索用':'_編集'),
-      ocrTicket:useLayer?plan.ticket:undefined
+      ocrTicket:useLayer?plan.ticket:undefined,ocrState:snapshotOCR(),
+      ocrUnresolved:[...skipped,...uncertain]
     }));
     if(!r)return false;
     received=true;
@@ -177,7 +167,15 @@ async function saveDocument(closing,owner){
         layout();refreshTools();
         if(state.mode==='print')await replan();else await render();
       }
-    }else state.doc=r.meta;
+    }else{
+      state.doc=r.meta;
+      const retired=new Set(r.ocrRetired||[]);
+      if(retired.size){
+        for(const [key,review] of ocr.pages)if(retired.has(review.page))ocr.pages.delete(key);
+        for(const page of retired)excludedAuto.add(page);
+        if(ocr.pages.size)indexOCR();else resetOCR();
+      }
+    }
     updateTabLabel(tab);
     if(active()){
       title();await native('caption',{file:r.meta.file});

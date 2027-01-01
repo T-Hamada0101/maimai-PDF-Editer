@@ -2,11 +2,20 @@
 // state, pending input and the native document session belong to a single tab.
 const pending=new Map(),openTabs=[];
 let nextRequest=0,nextTab=0,activeTab=null,dropping=false;
+let guiShare=null;
 const header=document.getElementById('title'),tabList=document.getElementById('docTabs');
 const tabRegion=document.getElementById('tabRegion');
 const backTab=document.getElementById('tabsBack'),forwardTab=document.getElementById('tabsForward');
 const emptyEditor=document.getElementById('editor').cloneNode(true);
 chrome.webview.addEventListener('message',({data:m})=>{
+  if(m.event==='bridgeCall'){
+    if(guiShare?.grant===m.grant&&guiShare.tab.id===m.tab)guiShare.tab.bridgeCall(m);
+    return;
+  }
+  if(m.event==='bridgeEnd'){
+    if(guiShare?.grant===m.grant)guiShare.tab.forgetBridge();
+    return;
+  }
   if(m.event==='close')return activeTab?.dispatch('quit');
   if(m.event==='progress'){
     if(m.tab===activeTab?.id)activeTab.busyInfo('印刷中　'+m.done+' / '+m.total+' 面');
@@ -38,7 +47,7 @@ function mountTab(tab){
   for(const bind of tab.bindings)bind(tab.events.signal);
 }
 function showTab(tab,keyboard=false){
-  if(!tab||activeTab.state.cmd||dropping||document.querySelector('dialog[open]'))return;
+  if(!tab||activeTab.state.cmd||activeTab.bridgeBusy||dropping||document.querySelector('dialog[open]'))return;
   if(tab===activeTab&&!tab.state.home)return;
   if(tab!==activeTab)mountTab(tab);
   const result=tab.run(tab.resumeView);
@@ -129,7 +138,7 @@ tabRegion.addEventListener('click',e=>e.stopPropagation());
 window.addEventListener('resize',revealTab);
 
 async function dropFiles(files){
-  if(dropping||activeTab.state.cmd||document.querySelector('dialog[open]'))return;
+  if(dropping||activeTab.state.cmd||activeTab.bridgeBusy||document.querySelector('dialog[open]'))return;
   const pdfs=files.filter(file=>/\.pdf$/i.test(file.name));
   if(!pdfs.length)return activeTab.toast('PDF ファイルをドロップしてください。');
   const errors=[];

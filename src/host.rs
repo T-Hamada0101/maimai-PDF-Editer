@@ -1,6 +1,7 @@
 use crate::{
     browser::Browser,
     dialogs::{self, wide},
+    gui_bridge::Bridge,
     printer,
     service::{self, Event, Request, Sender},
 };
@@ -199,10 +200,33 @@ struct Host {
     browser: Browser,
     sender: Sender,
     sessions: HashMap<u64, service::Service>,
+    bridge: Option<Bridge>,
+    #[cfg(feature = "ui-test")]
+    bridge_test: Option<crate::gui_bridge::check::Harness>,
     startup: Option<Result<service::Service>>,
     initialized: bool,
 }
 impl Host {
+    fn poll_bridge(&mut self) -> Result<()> {
+        let Some(bridge) = &mut self.bridge else {
+            return Ok(());
+        };
+        if bridge.expired()
+            || self
+                .sessions
+                .get(&bridge.tab)
+                .is_none_or(service::Service::protected)
+        {
+            let event = json!({"event":"bridgeEnd","grant":bridge.grant});
+            self.bridge = None;
+            return self.browser.post(&event);
+        }
+        if let Some(event) = bridge.poll() {
+            self.browser.post(&event)?;
+        }
+        Ok(())
+    }
+
     fn session(&self, tab: u64) -> Result<&service::Service> {
         self.sessions.get(&tab).context("文書は閉じられました。")
     }
@@ -243,7 +267,7 @@ impl Host {
             && (crate::checks::print_test()
                 || matches!(
                     std::env::var("PDF_EDITOR_TEST_CASE").as_deref(),
-                    Ok("full" | "background" | "tabs")
+                    Ok("full" | "background" | "tabs" | "gui-bridge")
                 ))
         {
             // Reopen the exact PDF supplied to this test, never a JS path.
@@ -259,7 +283,7 @@ impl Host {
             && r.op == "prepareExport"
             && matches!(
                 std::env::var("PDF_EDITOR_TEST_CASE").as_deref(),
-                Ok("export-ocr" | "layout-export")
+                Ok("export-ocr" | "layout-export" | "ocr-check-cache")
             )
         {
             r.output = Some(crate::output::Output::new(
@@ -317,6 +341,38 @@ impl Host {
             );
         }
         match r.op.as_str() {
+            "bridgeStart" => {
+                ensure!(self.bridge.is_none(), "別のタブが AI 連携中です。");
+                ensure!(
+                    !self.session(tab)?.protected(),
+                    "保護された文書は AI 連携できません。"
+                );
+                let (bridge, info) =
+                    Bridge::start(self.hwnd as usize, tab, r.id, r.body["permissions"].take())?;
+                self.bridge = Some(bridge);
+                return Ok(Some(info));
+            }
+            "bridgeStop" => {
+                if self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|s| s.tab == tab && r.body["grant"] == s.grant)
+                {
+                    self.bridge = None;
+                }
+                return Ok(yes);
+            }
+            "bridgeBegin" | "bridgeReply" => {
+                ensure!(
+                    !self.session(tab)?.protected(),
+                    "保護された文書は AI 連携できません。"
+                );
+                self.bridge
+                    .as_mut()
+                    .context("AI 連携が終了しました。")?
+                    .handle(tab, &r.op, r.body)?;
+                return Ok(yes);
+            }
             "ready" => {
                 self.initialized = true;
                 unsafe {
@@ -417,6 +473,9 @@ impl Host {
                 // is full, keep the live session so the user can retry.
                 if let Some(session) = self.sessions.get(&tab) {
                     session.submit(r)?;
+                    if self.bridge.as_ref().is_some_and(|s| s.tab == tab) {
+                        self.bridge = None;
+                    }
                     self.sessions.remove(&tab);
                     return Ok(None);
                 }
@@ -501,6 +560,15 @@ impl Host {
                 crate::browser::trace(stage);
                 if stage.starts_with("fail") {
                     bail!("{stage}")
+                }
+                if stage == "bridge-tool"
+                    && std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("gui-bridge")
+                {
+                    let peer = self.bridge_test.get_or_insert_with(|| {
+                        crate::gui_bridge::check::Harness::start(self.sender.clone())
+                    });
+                    peer.call(r)?;
+                    return Ok(None);
                 }
                 if std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("tabs") {
                     if stage == "tab-files" {
@@ -635,6 +703,7 @@ impl Host {
                         .post(&json!({"event":"progress","tab":tab,"done":done,"total":total}))?,
                 }
             }
+            self.poll_bridge()?;
         }
         Ok(())
     }
@@ -672,6 +741,9 @@ pub fn start() -> Result<()> {
         browser,
         sender,
         sessions: HashMap::new(),
+        bridge: None,
+        #[cfg(feature = "ui-test")]
+        bridge_test: None,
         startup,
         initialized: false,
     };

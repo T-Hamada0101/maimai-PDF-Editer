@@ -269,17 +269,17 @@ fn bounds(o: H) -> Result<BoxPt> {
 
 #[derive(Serialize)]
 pub struct Element {
-    id: i32,
-    kind: &'static str,
-    bbox: BoxPt,
-    text: String,
-    hidden: bool,
+    pub(crate) id: i32,
+    pub(crate) kind: &'static str,
+    pub(crate) bbox: BoxPt,
+    pub(crate) text: String,
+    pub(crate) hidden: bool,
 }
 #[derive(Serialize)]
 pub struct Content {
     pub text: String,
-    boxes: Vec<Option<BoxPt>>,
-    objects: Vec<Element>,
+    pub(crate) boxes: Vec<Option<BoxPt>>,
+    pub(crate) objects: Vec<Element>,
     #[serde(skip)]
     coverage: Vec<SearchArea>,
 }
@@ -769,7 +769,7 @@ impl Font {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Overlay {
     pub page: usize,
     pub bbox: BoxPt,
@@ -788,7 +788,7 @@ pub struct Overlay {
     #[serde(skip)]
     pub insert_at: Option<usize>,
 }
-fn validate_box(size: [f32; 2], [x, y, r, b]: BoxPt) -> Result<()> {
+pub(crate) fn validate_box(size: [f32; 2], [x, y, r, b]: BoxPt) -> Result<()> {
     ensure!(
         x >= -1.
             && y >= -1.
@@ -800,6 +800,55 @@ fn validate_box(size: [f32; 2], [x, y, r, b]: BoxPt) -> Result<()> {
     );
     Ok(())
 }
+
+impl Overlay {
+    // A CropBox clips the original object. Replacing it in place must keep
+    // the entire source frame, including the part outside the visible page.
+    pub(crate) fn validate_frame([l, t, r, b]: BoxPt, rows: usize) -> Result<()> {
+        let width = r - l;
+        let height = (b - t) / rows as f32;
+        ensure!(
+            (1..=100_000).contains(&rows)
+                && width.is_finite()
+                && height.is_finite()
+                && width >= 0.2
+                && height >= 0.2,
+            "文字の行数か範囲を確認してください。"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn row_box([l, t, r, b]: BoxPt, row: usize, rows: usize) -> BoxPt {
+        let height = (b - t) / rows as f32;
+        let edge = |i| if i == rows { b } else { t + i as f32 * height };
+        [l, edge(row), r, edge(row + 1)]
+    }
+}
+
+fn validate_text_boxes(p: H, size: [f32; 2], screen: Matrix, lines: &[&Overlay]) -> Result<()> {
+    for group in lines.chunk_by(|a, b| a.replace.is_some() && a.replace == b.replace) {
+        if group[0].replace.is_some() && group.iter().all(|l| l.text.trim().is_empty()) {
+            // remove() checks the page-local ID and object type. No placement.
+            continue;
+        }
+        if let Err(error) = group.iter().try_for_each(|l| validate_box(size, l.bbox)) {
+            let Some(id) = group[0].replace else {
+                return Err(error);
+            };
+            // Re-read the worker's own copy before removing anything. A raw
+            // batch must match this exact frame (or its equal-height rows).
+            let source = screen.rect(bounds(get_object(p, id, 1)?)?);
+            Overlay::validate_frame(source, group.len())?;
+            for (i, line) in group.iter().enumerate() {
+                if line.cover || line.bbox != Overlay::row_box(source, i, group.len()) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn get_object(p: H, id: i32, kind: i32) -> Result<H> {
     unsafe {
         ensure!(
@@ -917,8 +966,7 @@ impl Document {
         let doc = self.handle.as_ptr();
         let mut by_page = BTreeMap::<usize, Vec<&Overlay>>::new();
         for l in lines {
-            let size = self.points(l.page)?;
-            validate_box(size, l.bbox)?;
+            self.points(l.page)?;
             by_page.entry(l.page).or_default().push(l);
         }
         let font = if lines.iter().any(|l| !l.text.trim().is_empty()) {
@@ -936,6 +984,7 @@ impl Document {
             let [w, h] = self.points(page)?;
             let matrix = Matrix::from_page(p, w, h)?;
             if !group.is_empty() {
+                validate_text_boxes(p, [w, h], matrix.inv(), &group)?;
                 normalize_legacy_text(p)?;
             }
             let mut ids: Vec<_> = group.iter().filter_map(|l| l.replace).collect();
@@ -1448,7 +1497,7 @@ fn render_selection(
 }
 
 #[cfg(test)]
-pub(super) fn test_pdf() -> Result<Vec<u8>> {
+pub(crate) fn test_pdf() -> Result<Vec<u8>> {
     // Deterministic fixture, never opens an external file in the test runner.
     let _lib = Library::acquire();
     unsafe {

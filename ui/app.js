@@ -297,6 +297,7 @@ async function resumeView(){
   await render();
 }
 function clearDocument(){
+  forgetBridge();
   excludedAuto.clear();reviewHistory.clear();
   state.epoch++;state.frame++;state.doc=null;state.home=true;state.content=null;
   state.autoAngles.clear();state.angles.clear();state.pages.clear();
@@ -335,11 +336,21 @@ async function saveAs(){
   if(!editable())return;
   return saveDocument(false,tab);
 }
+async function renderAfterChange(){
+  try{
+    if(state.mode==='print')await replan();else await render();
+  }catch(error){
+    // An accepted AI edit has already changed the worker and undo stack.
+    // A preview failure must not cause the client to repeat the same edit.
+    if(!tab.bridgeBusy)throw error;
+    tab.bridgePreviewFailed=true;
+  }
+}
 async function mutate(op,body={},page=state.page,commitOCR=null){
   if(!editable()&&!allowPrintChange(op,body))return false;
   if((op==='undo'||op==='redo')&&editModified()&&!await confirmEditLoss())return false;
   if(!commitOCR&&losesCorrections(op,body)&&!await promptUser('未反映の OCR 訂正があります','変更対象のページの認識結果と訂正がクリアされます。',['キャンセル','続行']))return false;
-  const meta=await busy('変更を反映しています…',()=>request(op,body));
+  const meta=await busy('変更を反映しています…',()=>request(op,{...body,ocrState:snapshotOCR()}));
   if(!meta)return false;
   const restore=meta.protected?[]:carryReview(op,meta,!!commitOCR,body);
   delete meta.ocrOrigins;
@@ -348,6 +359,8 @@ async function mutate(op,body={},page=state.page,commitOCR=null){
   if(restore.length){
     for(const item of restore){
       item.key=recognitionKey(item.opts);
+      // loadMeta cleared the angles; 0 is an explicit choice, null/undefined is auto.
+      if(item.opts.manual!=null)state.angles.set(item.page,item.opts.manual);
       ocr.pages.set(item.page,item);
     }
     indexOCR();
@@ -355,8 +368,7 @@ async function mutate(op,body={},page=state.page,commitOCR=null){
   // Complete the draft transaction before input resumes or a render can fail.
   commitOCR?.();
   layout();refreshTools();
-  if(state.mode==='print')await replan();
-  else await render();
+  await renderAfterChange();
   return true;
 }
 async function changeMode(mode){
@@ -652,6 +664,7 @@ function popup(kind,anchor){
     ['closeFile','文書を閉じる','x','Ctrl+W'],null,
     ['options','表示設定','view'],['theme','ダークモード',document.documentElement.classList.contains('dark')?'check':'moon'],
     ['askAutoOCR','自動OCRだけでも保存を確認',state.settings?.askAutoOCR?'check':'ocr'],
+    ['shareAI','AI 連携（MCP）…','local'],
     ['help','操作ガイド','book','F1'],['about','バージョン情報','info'],null,['quit','終了','x','Alt+F4']
   ];
   if(!anchor?.offsetWidth)anchor=$('menuButton');
@@ -673,6 +686,7 @@ function popup(kind,anchor){
     }
     if(key)b.append(el('small','',key));
     b.disabled=(['save','print'].includes(act)&&findButton(act).disabled)||(!state.doc&&act==='closeFile')||(!usable()&&act==='options');
+    if(act==='shareAI')b.disabled=!editable()||!!guiShare;
     p.append(b);
   }
   const box=anchor.getBoundingClientRect();
@@ -818,8 +832,7 @@ function updateSearch(job){
   else if(!background)job.progress.textContent='';
   job.empty.hidden=!!count;
   if(!count)job.empty.textContent=job.reading?'PDFの文字を検索中…':job.error?'一部のページを検索できませんでした。':
-    background&&background.done.size<total()&&!background.limit&&
-      background.done.size+background.failed.size<total()?
+    background&&!background.limit&&background.done.size+background.failed.size<indexTarget(background)?
       (background.paused?'自動OCRを再開すると、残りのページも検索できます。':
        indexDeferred()?'変換・印刷プレビューを離れると、残りのページの認識を再開します。':
        '認識済みのページには一致がありません。新しい結果はここに追加されます。'):
@@ -852,13 +865,13 @@ function addHits(job,hits){
   updateSearch(job);
   if(job.selected)positionResults();
 }
-function clearManualSearch(pages){
+function clearManualSearch(pages,refresh=false){
   const job=searchJob;
   if(!job||!background)return;
-  // A saved page contributes OCR hits only while its manual draft exists.
-  // Other pages remain searchable from the ordinary background index.
-  const cleared=new Set();
-  for(const page of pages)if(background.saved.has(page)&&job.checked.delete(page))cleared.add(page);
+  // Retire the exact in-flight request. Manual edits and region changes
+  // replace the previous search scope, including on automatic pages.
+  const cleared=new Set(),previous=new Map();
+  for(const page of pages)if(job.checked.delete(page)||refresh)cleared.add(page);
   if(!cleared.size)return;
   const removed=hit=>hit.ocr&&cleared.has(hit.page);
   // At the cap the scan may have skipped later matches. Refill from the
@@ -870,26 +883,45 @@ function clearManualSearch(pages){
   for(let i=state.hits.length-1;i>=0;i--){
     const hit=state.hits[i];
     if(!removed(hit))continue;
+    if(!refresh&&background.automatic.has(hit.page)){
+      if(!previous.has(hit.page))previous.set(hit.page,[]);
+      previous.get(hit.page).push(hit);
+    }
     if(job.selected===hit)job.selected=null;
     if(state.hit===hit)state.hit=null;
     job.scroll.children[i].remove();
     state.hits.splice(i,1);
   }
   updateSearch(job);positionResults();
+  // A cleared page may still have a legitimate background index. Requery
+  // that cache, since it can have additional hits outside the old scope.
+  return Promise.all([...cleared].filter(page=>refresh||background.automatic.has(page))
+    .map(page=>extendSearch(page,previous.get(page))));
 }
-async function extendSearch(page){
+async function extendSearch(page,previous){
   const job=searchJob;
   if(!job||!background||job.checked.has(page)||state.hits.length>=maxSearchHits)return;
-  const opts=recognitionOptions(page,model(),ocr.pages.get(page)?.region);
+  const ocrSearch=searchOCRScope(page);
+  const opts={...recognitionOptions(page,model()),ocrSearch};
   // Completed pages normally use only the PDF. A manual review may have
   // found new locations. The worker filters out all native matches.
-  if(background.saved.has(page)&&!currentDraft(opts))return;
+  if(!ocrSearch.manual&&!ocrSearch.automatic)return;
   // Clearing and re-recognizing can start a second request for the same
   // page before the first reply arrives. Only the latest may publish hits.
   job.checked.set(page,opts);
   try{
     const hits=await request('ocrFind',{...opts,term:job.term});
     if(job!==searchJob||job.checked.get(page)!==opts)return;
+    // Keep references for the same match when the automatic search
+    // supplies a word box inside what used to be a review-row box.
+    if(hits&&previous?.length)for(let i=0;i<hits.length;i++){
+      const [l,t,r,b]=hits[i].boxes[0],x=(l+r)/2,y=(t+b)/2;
+      const j=previous.findIndex(old=>{
+        const [a,c,u,v]=old.boxes[0];
+        return a<=x&&x<=u&&c<=y&&y<=v;
+      });
+      if(j>=0)hits[i]=Object.assign(previous.splice(j,1)[0],hits[i]);
+    }
     if(hits)addHits(job,hits);else job.checked.delete(page);
   }catch(e){
     if(job!==searchJob||job.checked.get(page)!==opts)return;
@@ -957,9 +989,13 @@ async function scanSearch(term,dir=0){
       try{
         const entry=await searchableText(job,page);
         if(job!==searchJob)return;
-        const hits=findRange(entry,key);
+        // Keep the cached negative fast path. For candidate pages share
+        // the native offset calculation with MCP. Protected text stays local.
+        const hits=!key||!entry.folded.includes(key)?[]:state.doc.protected?findRange(entry,key):
+          await request('searchHits',{page,text:entry.text,term,limit:maxSearchHits-state.hits.length});
+        if(job!==searchJob)return;
         addHits(job,hits.map(hit=>({...hit,page})));
-        if(background?.done.has(page))await extendSearch(page);
+        if(background?.automatic.has(page)||!ocr.applied&&ocr.pages.has(page))await extendSearch(page);
         if(job!==searchJob)return;
         // A forward search can show the first match while later pages load.
         if(dir>0&&hits.length&&startMode==='read'&&canJump())await showHit(0);
@@ -1092,6 +1128,8 @@ Object.assign(actions,{
 for(const key of Object.keys(labels))actions[key]=()=>changeMode(key);
 function dispatch(name,event){
   if(!active()||!actions[name])return;
+  if(name==='stopAI')return run(actions.stopAI);
+  if(tab.bridgeBusy&&!['minimize','maximize'].includes(name))return toast('AI 連携の処理中です。');
   if(dropping&&!['maximize','minimize'].includes(name))return toast('PDF を開いています。');
   const closingPrint=name==='closeFile'&&(!event?.tab||event.tab===tab)&&state.cmd?.print&&state.doc?.printOnly;
   if(state.cmd&&!closingPrint&&!['quit','maximize','minimize','cancel'].includes(name)){toast('処理の完了をお待ちください。');return}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "pdf-editor": {
+      "command": "C:\\Apps\\maimai-PDF-Editer\\maimai-PDF-Editer.exe",
+      "args": [
+        "--mcp", "--root", "C:\\PDF-Work",
+        "--allow-text", "--allow-images", "--allow-write"
+      ]
+    }
+  }
+}

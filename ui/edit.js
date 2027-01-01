@@ -399,6 +399,9 @@ function editTools(){
   updateObjectApply();
   showEditList($(mode+'List'),items,txt,pageSize,initial);
 }
+function sameObjectBox(){
+  return !!edit.item&&!!edit.box&&edit.box.every((v,i)=>v===edit.item.bbox[i]);
+}
 function updateObjectApply(){
   printStatus();
   const txt=state.mode==='text';
@@ -413,10 +416,13 @@ function updateObjectApply(){
     if(document.activeElement!==b)b.value=box?Number(dims[i].toFixed(objectMode()&&!adjustable?3:1)):'';
   });
   const locked=regionMode()||!!edit.item?.locked;
-  // Match the worker's one-point tolerance for existing PDF coordinates.
+  // Crop and split retain source text beyond the visible page. Only a new
+  // destination must fit the page. Deletion does not place text at all.
   const [w,h]=points();
-  const invalid=box&&!locked&&edit.action!=='delete'&&(box[0]<-1||box[1]<-1||
-    box[2]>w+1||box[3]>h+1||dims[2]<.2||dims[3]<.2*(txt?$('objectText').value.split('\n').length:1));
+  const deleting=txt&&edit.item&&!$('objectText').value.trim();
+  const outside=box&&(box[0]<-1||box[1]<-1||box[2]>w+1||box[3]>h+1);
+  const invalid=box&&!locked&&!deleting&&edit.action!=='delete'&&(
+    outside&&!(txt&&sameObjectBox())||dims[2]<.2||dims[3]<.2*(txt?$('objectText').value.split('\n').length:1));
   $(state.mode+'BoundsWarning').hidden=!invalid||!edit.changed&&edit.action!=='replace';
   if(!txt){
     $('imageBoxTitle').textContent=adjustable?'コピー・OCR の範囲':objectMode()?'位置とサイズ':locked?'画像の位置とサイズ':'配置する範囲';
@@ -427,7 +433,7 @@ function updateObjectApply(){
   const clear=$(state.mode+'Form').querySelector('[data-act=clearBox]');
   clear.hidden=locked&&!adjustable;
   clear.textContent=figureMode()&&edit.item?'自動枠に戻す':'範囲をクリア';
-  clear.disabled=adjustable&&(!box||box.every((v,i)=>v===edit.item?.bbox[i]));
+  clear.disabled=adjustable&&(!box||sameObjectBox());
   $(state.mode+'Form').querySelector('[data-act=applyObj]').hidden=locked;
   off('applyObj',locked||!box||invalid||(!edit.item&&edit.action!=='add')||txt&&!edit.changed||
     (!txt&&edit.action==='move'&&!edit.changed)||(txt&&(edit.action==='add'||!state.doc.extract)&&!$('objectText').value.trim()));
@@ -652,14 +658,15 @@ async function applyObj(){
     const text=$('objectText').value.replace(/\r/g,'');
     if(!text.trim()&&(!row||!state.doc.extract))return;
     if(!text.trim()&&row&&!await promptUser('文字を削除しますか？',row.text,['キャンセル','削除']))return;
-    const [x,y,a,b]=edit.box;
     const cover=!row&&!edit.note&&!$('whiteBg').disabled&&$('whiteBg').checked;
-    if(cover&&state.content.boxes.some(box=>box&&box[0]<a&&box[2]>x&&box[1]<b&&box[3]>y))throw new Error('白い背景の範囲に既存の文字があります。文字を選択して変更してください。');
-    const rows=text.split('\n'),height=(b-y)/rows.length;
-    const color=$('fontColor').value.slice(1).match(/../g).map(c=>parseInt(c,16));
-    const lines=rows.map((value,i)=>({page,text:value,visible:!row?.hidden,cover,color,
-      bbox:[x,y+i*height,a,y+(i+1)*height],replace:i===0?row?.id:undefined}));
-    await mutate(edit.note?'printNote':'overlay',{lines});
+    const textEdit={page,action:row?(text.trim()?'replace':'delete'):'add',object_id:row?.id};
+    if(text.trim()){
+      textEdit.text=text;
+      if(!sameObjectBox())textEdit.bbox=edit.box;
+      textEdit.color=$('fontColor').value.slice(1).match(/../g).map(c=>parseInt(c,16));
+      if(cover)textEdit.white_background=true;
+    }
+    await mutate(edit.note?'printNote':'overlay',{textEdit});
   }else{
     if(edit.action==='delete'&&!await promptUser('選択した画像を削除しますか？','スキャン画像を削除すると本文も消える場合があります。',['キャンセル','削除']))return;
     await mutate('image',{page,objectId:row?.id,bbox:edit.box,action:edit.action,visibleOnly:edit.visibleOnly});
@@ -670,17 +677,17 @@ async function replaceAll(){
   const from=$('replaceFrom').value,to=$('replaceTo').value;
   if(!from||from===to)throw new Error('異なる検索語と置換後の文字を指定してください。');
   const pages=parsePages($('replaceRange').value);
-  const lines=[];let count=0;
+  const lines=[],encoder=new TextEncoder();let count=0,bytes=0;
   const ok=await busy('検索しています…',async task=>{
     for(const page of pages){
       if(task.cancel)return false;
       busyInfo('検索中　'+page+' / '+total()+' ページ');
-      const data=await request('content',{page});
-      for(const row of data.objects){
-        if(row.kind!=='text'||!row.text.includes(from)||(printOnly()&&row.hidden))continue;
-        const pieces=row.text.split(from);count+=pieces.length-1;
-        lines.push({page,text:pieces.join(to),bbox:row.bbox,visible:!row.hidden,replace:row.id});
-      }
+      const data=await request('content',{page,replaceFrom:from,replaceTo:to});
+      count+=data.count;
+      // WebView requests are limited to 16 MiB, including the command.
+      if(data.count)bytes+=encoder.encode(JSON.stringify(data.lines)).length;
+      if(lines.length+data.lines.length>(printOnly()?10000:100000)||bytes>15*1024*1024)throw new Error('置換範囲を狭めてください。');
+      for(const line of data.lines)lines.push(line);
     }
     return true;
   },true);

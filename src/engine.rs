@@ -159,7 +159,23 @@ impl Engine {
         self.pending_save = Some(PendingSave::Ready(id, proposed, complete));
         Ok((json!({"ocrTicket":id}), output))
     }
-    pub fn apply(&mut self, q: Value, bytes: Vec<u8>) -> Result<(Value, Vec<u8>)> {
+    pub fn apply(&mut self, mut q: Value, bytes: Vec<u8>) -> Result<(Value, Vec<u8>)> {
+        // Check before history, temporary edits and save completion too.
+        if q["op"] != "load" && !q["rev"].is_null() {
+            ensure!(
+                q["rev"] == self.rev,
+                "文書が変更されています。更新してから操作してください。"
+            );
+        }
+        if matches!(q["op"].as_str(), Some("overlay" | "printNote")) && !q["textEdit"].is_null() {
+            ensure!(
+                q["lines"].is_null() && q["ocrDrafts"].is_null() && q["turns"].is_null(),
+                "文字の編集と他の操作を同時に指定できません。"
+            );
+            let lines =
+                crate::edit_api::text_lines(self.doc()?, &q["textEdit"], q["op"] == "printNote")?;
+            q["lines"] = serde_json::to_value(lines)?;
+        }
         let op = q["op"].as_str().context("Missing command")?;
         if self.doc.as_ref().is_some_and(|d| d.protected)
             && matches!(
@@ -167,10 +183,6 @@ impl Engine {
                 "undo" | "redo" | "pages" | "image" | "overlay" | "printNote" | "discardPrint"
             )
         {
-            ensure!(
-                q["rev"].is_null() || q["rev"] == self.rev,
-                "文書が変更されています。"
-            );
             self.print_edits
                 .apply(self.doc.as_mut().unwrap(), &q, bytes)?;
             self.next += 1;
@@ -232,12 +244,6 @@ impl Engine {
         }
         let doc = self.doc.as_ref().context("PDFを開いてください。")?;
         let page = q["page"].as_u64().unwrap_or(1) as usize;
-        if let Some(rev) = q["rev"].as_u64() {
-            ensure!(
-                rev == self.rev as u64,
-                "文書が変更されています。更新してから操作してください。"
-            );
-        }
         match op {
             "render" => Ok((
                 json!({}),
@@ -296,6 +302,27 @@ impl Engine {
                     Ok(Value::String(doc.content(n, false)?.text))
                 })?;
                 Ok((rows, vec![]))
+            }
+            "content" if q.get("replaceFrom").is_some() || q.get("replaceTo").is_some() => {
+                ensure!(
+                    !doc.protected || (doc.print_only() && doc.rights.content),
+                    "この文書では文字を置換できません。"
+                );
+                let from = q["replaceFrom"]
+                    .as_str()
+                    .context("検索語を指定してください。")?;
+                let to = q["replaceTo"]
+                    .as_str()
+                    .context("置換する文字を指定してください。")?;
+                let content = doc.content(page, true)?;
+                let plan = crate::edit_api::replacement_plan(
+                    page,
+                    &content.objects,
+                    doc.print_only(),
+                    from,
+                    to,
+                )?;
+                Ok((plan, vec![]))
             }
             "content" => {
                 let content = if q["selection"] == true {

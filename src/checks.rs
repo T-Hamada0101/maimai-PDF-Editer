@@ -494,8 +494,22 @@ fn check_saved_layer(w: &mut Worker, source: &[u8]) -> Result<()> {
     );
     let mut omitted = plan.clone();
     omitted["drafts"][0]["edits"] = json!({"0":{"text":""}});
+    let reviewed = w.request(omitted.clone(), &[])?.0;
+    ensure!(
+        reviewed["complete"] == 1 && reviewed["lines"].as_u64().unwrap() + 1 == summary["lines"]
+    );
+    let first = w
+        .request(
+            json!({"op":"ocr","page":1,"model":"mixed-v1","review":true}),
+            &[],
+        )?
+        .0;
+    omitted["drafts"][0]["region"] = first["lines"][0]["bbox"].clone();
     let partial = w.request(omitted, &[])?.0;
-    ensure!(partial["complete"] == 0 && partial["lines"].as_u64().unwrap() + 1 == summary["lines"]);
+    ensure!(
+        partial["complete"] == 0
+            && partial["lines"].as_u64().unwrap() < summary["lines"].as_u64().unwrap()
+    );
     w.request(plan.clone(), &[])?;
     w.request(save.clone(), &[])?;
     w.request(json!({"op":"cancelOcrSave","ticket":60}), &[])?;

@@ -537,5 +537,7 @@ mod tests {
 }
 #[path = "native.rs"]
 mod native;
+#[cfg(test)]
+pub(crate) use native::test_pdf;
+pub(crate) use native::{Element, PlacedGlyph, SearchArea, TextPaint, validate_box};
 pub use native::{ImageEdit, Overlay, PageEdit};
-pub(crate) use native::{PlacedGlyph, SearchArea, TextPaint};

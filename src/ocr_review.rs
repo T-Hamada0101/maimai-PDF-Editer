@@ -1,36 +1,19 @@
 //! Manual OCR reads the rendered page, including images and vector outlines.
 //! Locate searchable parts in page coordinates. Use overlapping glyphs to
 //! identify boundaries inside a word, never text elsewhere on the page.
-use super::{Document, Line, Model, PageResult, Recognizer, bounding, orientation};
+use super::{Document, Line, PageResult, Recognizer, bounding, orientation};
+use crate::ocr_session::LayerDraft as Draft;
 use crate::pdf::{Overlay, SearchArea, TextPaint};
 #[path = "ocr_coverage.rs"]
 mod coverage;
 use anyhow::{Context, Result, ensure};
 use coverage::{Coverage, Kind};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
 type Rect = [f32; 4];
-
-#[derive(Deserialize)]
-struct Correction {
-    text: String,
-    #[serde(default)]
-    visible: bool,
-}
-
-#[derive(Deserialize)]
-struct Draft {
-    page: usize,
-    model: Model,
-    orient: bool,
-    manual: Option<u64>,
-    region: Option<Rect>,
-    #[serde(default)]
-    edits: BTreeMap<usize, Correction>,
-}
 
 #[derive(Default)]
 pub struct Layer {
@@ -44,7 +27,7 @@ pub struct Layer {
 
 impl Recognizer {
     // Reconstruct from the exact cached model/orientation and the current PDF.
-    // JS supplies only scope and corrections, never coordinates for new text.
+    // Sessions supply only scope and corrections, never coordinates for new text.
     pub fn layer(
         &self,
         doc: &Document,
@@ -98,8 +81,6 @@ impl Recognizer {
                     continue;
                 }
                 let edit = draft.edits.remove(&index);
-                let visible = explicit && edit.as_ref().is_some_and(|e| e.visible);
-                let text = edit.map_or(row.text, |e| e.text);
                 let [x, y, r, b] = row.bbox;
                 let bbox = [
                     x.clamp(0., w),
@@ -107,11 +88,18 @@ impl Recognizer {
                     r.clamp(0., w),
                     b.clamp(0., h),
                 ];
-                if text.trim().is_empty() || bbox[2] - bbox[0] <= 0.21 || bbox[3] - bbox[1] <= 0.21
-                {
+                if bbox[2] - bbox[0] <= 0.21 || bbox[3] - bbox[1] <= 0.21 {
                     whole = false;
                     continue;
                 }
+                // An intentionally blank correction resolves this row. An
+                // empty recognition result alone cannot complete the page.
+                let text = edit.as_ref().map_or(&row.text, |e| &e.text).trim();
+                if text.is_empty() {
+                    whole &= edit.is_some();
+                    continue;
+                }
+                let visible = explicit && edit.as_ref().is_some_and(|e| e.visible);
                 ensure!(
                     layer.lines.len() < 100_000,
                     "追加対象が10万行を超えます。ページを分けて反映してください。"
@@ -119,7 +107,7 @@ impl Recognizer {
                 layer.lines.push(Overlay {
                     page: n,
                     bbox,
-                    text: text.trim().to_owned(),
+                    text: text.to_owned(),
                     angle: row.angle,
                     visible,
                     cover: visible,
@@ -169,6 +157,79 @@ impl PageResult {
     pub(super) fn find(&self, doc: &Document, page: usize, term: &str) -> anyhow::Result<Value> {
         self.matches(page, term, || doc.searchable_areas(page))
     }
+    // Reconstruct exactly the same row indices as the layer writer.
+    // A replacement has no word-level geometry, so highlight its row.
+    pub(super) fn find_reviewed(
+        &self,
+        doc: &Document,
+        page: usize,
+        term: &str,
+        draft: Draft,
+    ) -> Result<Value> {
+        ensure!(draft.page == page, "OCR 下書きの対象ページが一致しません。");
+        let areas = doc.review_areas(page)?;
+        self.review_matches(&areas, term, draft)
+    }
+
+    fn review_matches(&self, areas: &[SearchArea], term: &str, mut draft: Draft) -> Result<Value> {
+        let key = normalized(term);
+        if key.is_empty() {
+            return Ok(json!([]));
+        }
+        let mut text = String::new();
+        let mut original = String::new();
+        let mut offsets = Vec::new();
+        for (index, row) in self
+            .review_inner(areas, draft.region)
+            .into_iter()
+            .enumerate()
+        {
+            if row.unchecked {
+                continue;
+            }
+            let value = if row.existing {
+                row.text
+            } else {
+                draft
+                    .edits
+                    .remove(&index)
+                    .map_or(row.text, |edit| edit.text)
+            };
+            let normalized = normalized(&value);
+            if normalized.is_empty() {
+                continue;
+            }
+            let start = text.len();
+            text.push_str(&normalized);
+            if !original.is_empty() && !row.continuation {
+                original.push(' ');
+            }
+            let left = original.len();
+            original.push_str(&value);
+            offsets.push((start, left, original.len(), row.bbox, row.existing));
+        }
+        ensure!(
+            draft.edits.is_empty(),
+            "訂正した行を確認できません。再度認識してください。"
+        );
+        let mut hits = Vec::new();
+        for (start, _) in text.match_indices(&key) {
+            let first = offsets.partition_point(|p| p.0 <= start) - 1;
+            let end = offsets.partition_point(|p| p.0 < start + key.len());
+            let rows = &offsets[first..end];
+            if rows.iter().all(|p| p.4) {
+                continue;
+            }
+            let boxes: Vec<_> = rows.iter().map(|p| p.3).collect();
+            let display = snippet(&original, offsets[first].1, offsets[end - 1].2);
+            hits.push(json!({"page":draft.page,"ocr":true,"boxes":boxes,"display":display}));
+            if hits.len() == 1000 {
+                break;
+            }
+        }
+        Ok(Value::Array(hits))
+    }
+
     fn matches(
         &self,
         page: usize,
@@ -218,6 +279,7 @@ impl PageResult {
                 offsets[offsets.partition_point(|p| p.0 < end) - 1];
             let mut boxes = Vec::new();
             let mut extra = false;
+            let mut held = false;
             for (i, line) in self.lines.iter().enumerate().take(last + 1).skip(first) {
                 let a = if i == first { from } else { 0 };
                 let b = if i == last { to + 1 } else { line.words.len() };
@@ -229,7 +291,7 @@ impl PageResult {
                     ranges = Coverage::new(line, &areas);
                     previous = Some(i);
                 }
-                extra |= part.iter().enumerate().any(|(k, w)| {
+                for (k, w) in part.iter().enumerate() {
                     let min = if i == first && a + k == from {
                         start - first_pos
                     } else {
@@ -241,29 +303,22 @@ impl PageResult {
                         usize::MAX
                     };
                     let mut pos = 0;
-                    ranges.parts(w).iter().any(|p| {
+                    for p in ranges.parts(w) {
                         let start = pos;
                         pos += normalized(p.text).len();
-                        start < max && pos > min && p.kind == Kind::New
-                    })
-                });
+                        if pos > start && start < max && pos > min {
+                            extra |= p.kind == Kind::New;
+                            held |= p.kind == Kind::Uncertain;
+                        }
+                    }
+                }
                 boxes.push(bounding(part));
             }
-            if !extra {
+            if held || !extra {
                 continue;
             }
-            let before = original[..left]
-                .char_indices()
-                .rev()
-                .nth(10)
-                .map_or(0, |p| p.0);
-            let after = original[right..]
-                .char_indices()
-                .nth(15)
-                .map_or(original.len(), |p| right + p.0);
-            hits.push(
-                json!({"page":page,"ocr":true,"boxes":boxes,"display":&original[before..after]}),
-            );
+            let display = snippet(&original, left, right);
+            hits.push(json!({"page":page,"ocr":true,"boxes":boxes,"display":display}));
             if hits.len() == 1000 {
                 break;
             }
@@ -316,6 +371,19 @@ impl PageResult {
             "coverageError": warning
         })
     }
+}
+
+fn snippet(original: &str, left: usize, right: usize) -> &str {
+    let before = original[..left]
+        .char_indices()
+        .rev()
+        .nth(10)
+        .map_or(0, |p| p.0);
+    let after = original[right..]
+        .char_indices()
+        .nth(15)
+        .map_or(original.len(), |p| right + p.0);
+    &original[before..after]
 }
 
 fn normalized(s: &str) -> String {
@@ -520,6 +588,25 @@ mod tests {
         );
     }
     #[test]
+    fn search_confines_hits_to_the_reviewed_region_and_corrected_text() -> Result<()> {
+        let page = sample_page();
+        let mut draft: Draft = serde_json::from_value(json!({
+            "page":3,"model":"standard","orient":true,"region":[35,35,55,45]
+        }))?;
+        let hits = page.review_matches(&[], "注意", draft.clone())?;
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["boxes"], json!([[35., 35., 55., 45.]]));
+        assert_eq!(hits[0]["display"], "注意");
+        draft.edits = serde_json::from_value(json!({"0":{"text":"対象 A１"}}))?;
+        assert_eq!(page.review_matches(&[], "注意", draft.clone())?, json!([]));
+        let corrected = page.review_matches(&[], "対象ａ1", draft.clone())?;
+        assert_eq!(corrected[0]["display"], "対象 A１");
+        draft.edits.get_mut(&0).unwrap().text.clear();
+        assert_eq!(page.review_matches(&[], "注意", draft)?, json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn search_preserves_source_case_and_marks_across_lines() {
         let mut page = sample_page();
         let mut next = sample_line(90);
@@ -711,6 +798,26 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn search_excludes_matches_spanning_held_and_new_words() {
+        let page = sample_page();
+        let line = &page.lines[0];
+        // Partially cover only the first word so that it is held while the
+        // adjacent word, and the second occurrence, remain new.
+        let areas = (1..10)
+            .flat_map(|w| (1..=10).map(move |h| areas_for(&[[0., 35., w as f32, 35. + h as f32]])))
+            .find(|areas| {
+                let ranges = Coverage::new(line, areas);
+                line.words.iter().enumerate().all(|(i, w)| {
+                    let kind = if i == 0 { Kind::Uncertain } else { Kind::New };
+                    ranges.parts(w).iter().all(|p| p.kind == kind)
+                })
+            })
+            .expect("fixture must hold only the first word");
+        let hits = page.matches(1, "注意", || Ok(areas)).unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["boxes"][0][0], json!(35.));
     }
     #[test]
     fn mixed_word_search_filters_prefix_only_and_keeps_suffix_and_cross_boundary_matches() {

@@ -5,7 +5,7 @@ const model=()=>$('model').value;
 const ocrRows=()=>ocr.flat;
 const canAddOCR=l=>!l.preview&&!l.existing&&!l.unchecked;
 const hasPendingOCR=()=>!ocr.applied&&ocr.flat.some(l=>canAddOCR(l)&&l.text.trim());
-const ocrModified=()=>hasPendingOCR()&&ocr.flat.some(changed);
+const ocrModified=()=>!ocr.applied&&ocr.flat.some(changed);
 const ocrTurn=n=>ocr.applied||!ocr.pages.has(n)?null:ocr.pages.get(n).turn;
 const changed=l=>!l.preview&&(l.text!==l.original||l.visible);
 const confidence=l=>l.confidence==null?'unknown':l.confidence>=.9?'ok':l.confidence>=.8?'low':'veryLow';
@@ -26,7 +26,7 @@ function initOCR(){
     <div id="ocrReviewNotice" hidden>保護された文書のため、認識結果は画面でのみ確認できます。</div>
     <div class="row">
       <label><input type="checkbox" id="orient" checked>向きを自動補正</label>
-      <select id="model" aria-label="認識モデル"><option value="standard">標準（PP-OCRv6 small）</option><option value="mixed-v1">追加学習版（mixed-v1）</option></select>
+      <select id="model" aria-label="認識モデル"><option value="standard">標準（PP-OCRv6 small）</option><option value="mixed-v1">伝票用 追加学習版（mixed-v1）</option></select>
     </div>
     <div class="even" id="recognizeActions">
       <button data-act="ocrHere" class="primary" data-i="ocr">このページを認識</button>
@@ -63,7 +63,7 @@ function initOCR(){
       const cursor=e.target.value.slice(0,e.target.selectionStart).replace(/[\r\n]+/g,'').length;
       e.target.value=value;e.target.setSelectionRange(cursor,cursor);
     }
-    ocr.line.text=value;
+    ocr.line.text=value;ocr.line.bridgeEdited=false;
     patchOCRLine(ocr.line,before!==!!value.trim());
   };
   $('lineEdit').onkeydown=e=>{
@@ -88,7 +88,7 @@ function initOCR(){
   };
   $('visible').onchange=()=>{
     if(!ocr.line||ocr.applied||!canAddOCR(ocr.line))return;
-    ocr.line.visible=$('visible').checked;
+    ocr.line.visible=$('visible').checked;ocr.line.bridgeEdited=false;
     patchOCRLine(ocr.line,true);
   };
   showOCR();
@@ -261,6 +261,15 @@ function refreshOCRSelection(){
 }
 function patchOCRLine(l,summaryChanged){
   updateTabLabel(tab);
+  if(searchJob){
+    // Invalidate an in-flight search immediately. Coalesce IME input
+    // rather than rebuilding the reviewed rows for each keystroke.
+    const job=searchJob,token={};
+    job.checked.set(l.page,token);
+    setTimeout(()=>{
+      if(job===searchJob&&job.checked.get(l.page)===token)clearManualSearch([l.page],true);
+    },140);
+  }
   patchRow(l);
   if(summaryChanged){ocr.summary=null;showOCR(false)}
   const area=layer(),mark=recognitionMarks.get(area)?.get(l);
@@ -341,11 +350,33 @@ function recognitionOptions(page,modelName,region){
   return {page,model:modelName,manual,orient,region,review:true};
 }
 function recognitionKey(opts){
-  return JSON.stringify([state.doc.rev,opts.model,opts.orient?'auto':opts.manual??0,opts.region]);
+  return JSON.stringify([state.doc.rev,opts.model,opts.manual??(opts.orient?'auto':0),opts.region]);
 }
 function currentDraft(opts){
   const draft=!ocr.applied&&ocr.pages.get(opts.page);
   return draft&&draft.key===recognitionKey(opts)?draft:null;
+}
+function reviewItem(opts,res){
+  const {page,region}=opts;
+  if(!!res.displayOnly!==state.doc.protected||
+    (res.displayOnly&&res.lines.some(l=>!l.preview||'text' in l||'words' in l)))
+    throw new Error('文書の権限に合わない認識結果を破棄しました。');
+  const [w,h]=points(page);
+  const lines=res.lines.map((l,i)=>({
+    page,index:l.index??i,angle:l.angle,
+    ...(res.displayOnly?{preview:l.preview}:{text:l.text,original:l.text,visible:false,
+      existing:l.existing,pdfPaint:l.pdfPaint,continuation:l.continuation,unchecked:!!res.coverageError||l.unchecked}),
+    bbox:l.bbox.map((v,j)=>clamp(v,0,j%2?h:w)),confidence:l.confidence
+  })).filter(l=>l.bbox[2]-l.bbox[0]>.21&&l.bbox[3]-l.bbox[1]>.21);
+  return {page,ms:res.ms,model:res.model,angle:res.angle,cached:res.cached,coverageError:res.coverageError,
+    key:recognitionKey(opts),region,opts,turn:opts.manual??(opts.orient?(360-res.angle)%360:0),lines};
+}
+function addReview(item){
+  ocr.pages.set(item.page,item);
+  // Even a region request populates a full-page cache. Only save the
+  // explicit scope and never fill the rest after clearing the draft.
+  if(!state.doc.protected)setIndexExcluded(item.page,true);
+  if(searchJob)clearManualSearch([item.page],true);
 }
 async function recognize(pages,region){
   if(!usable()||state.mode!=='ocr')return;
@@ -366,33 +397,17 @@ async function recognize(pages,region){
         if(draft){if(!draft.lines.length)empty.push(page);results.push({...draft,cached:true});continue}
         const res=await readOCR(opts);
         if(task.cancel){stopped=true;break}
-        if(!!res.displayOnly!==state.doc.protected||
-          (res.displayOnly&&res.lines.some(l=>!l.preview||'text' in l||'words' in l)))
-          throw new Error('文書の権限に合わない認識結果を破棄しました。');
+        const item=reviewItem(opts,res);
         if(res.coverageError)errors.push(page+' ページ　認識は完了しましたが、既存文字の位置を確認できません。コピーのみ可能です。'+res.coverageError);
-        const [w,h]=points(page);
-        const lines=res.lines.map((l,i)=>({
-          page,index:i,angle:l.angle,
-          ...(res.displayOnly?{preview:l.preview}:{text:l.text,original:l.text,visible:false,
-            existing:l.existing,pdfPaint:l.pdfPaint,continuation:l.continuation,unchecked:!!res.coverageError||l.unchecked}),
-          bbox:l.bbox.map((v,j)=>clamp(v,0,j%2?h:w)),confidence:l.confidence
-        })).filter(l=>l.bbox[2]-l.bbox[0]>.21&&l.bbox[3]-l.bbox[1]>.21);
-        if(!lines.length)empty.push(page);
-        results.push({page,ms:res.ms,model:res.model,cached:res.cached,key:recognitionKey(opts),region,opts,
-          turn:opts.manual??(opts.orient?(360-res.angle)%360:0),lines});
+        if(!item.lines.length)empty.push(page);
+        results.push(item);
       }catch(e){errors.push(page+' ページ　'+e.message);if(errors.length>=3)break}
     }
   },true);
   if(results.length){
     if(ocr.applied)resetOCR();
-    for(const item of results){
-      ocr.pages.set(item.page,item);
-      // Even a region request populates a full-page cache. Only save the
-      // explicit scope and never fill the rest after clearing the draft.
-      if(!state.doc.protected)excludedAuto.add(item.page);
-      // Saved pages were already counted as done before manual recognition.
-      if(searchJob&&background?.saved.has(item.page))extendSearch(item.page);
-    }
+    for(const item of results)addReview(item);
+    paintIndex();
     indexOCR();showOCR();updateTabLabel(tab);
     const n=results.find(r=>r.page===originalPage)?.page||results[0].page;
     await go(n);
@@ -411,7 +426,10 @@ async function applyOCR(){
   const {count,visible}=summarizeOCR();
   if(!count)return toast('反映する文字がありません。');
   if(visible&&!await promptUser('紙面にも訂正を反映しますか？','指定した行に白い背景と文字を重ねます。元の画像や図は PDF 内に残ります。機密情報の削除には使えません。',['キャンセル','反映する']))return;
-  const applied=await mutate('overlay',{ocrDrafts:layerDrafts(false)},state.page,()=>{
+  const applied=await mutate('ocrApply',{},state.page,commitReview);
+  if(applied&&ocr.applied)toast(count+' 行を反映しました。Ctrl+F で検索、Ctrl+S で別名保存できます。');
+}
+function commitReview(){
     ocr.applied=true;ocr.summary=null;
     state.auto=false;
     for(const r of ocr.pages.values()){
@@ -426,8 +444,58 @@ async function applyOCR(){
       }
       r.turn=0;
     }
+}
+// The named-pipe adapter calls this inside the authorized tab only. All
+// command validation and draft changes pass through the same Rust session.
+// Keep human corrections and scope selections intact on conflicting writes.
+async function handleBridgeOCR(op,body){
+  if(!editable()||!state.doc.extract)throw new Error('この文書では OCR の下書きを操作できません。');
+  const page=body.page;
+  const manual=!ocr.applied&&ocr.pages.get(page);
+  const human=l=>changed(l)&&!l.bridgeEdited;
+  if(op==='ocrApply'){
+    if(!hasPendingOCR())throw new Error('反映する OCR の文字がありません。');
+    if(ocr.flat.some(human))throw new Error('画面で編集中の OCR 訂正があります。');
+    if(!await mutate('ocrApply',{},state.page,commitReview))throw new Error('OCR の反映を中止しました。');
+    return state.doc;
+  }
+  if(op==='ocrClear'&&!ocr.applied&&[...ocr.pages.values()].some(r=>
+      (page==null||page===r.page)&&(!r.bridgeDraft||r.lines.some(human))))
+    throw new Error('画面で選択または訂正した OCR の下書きはクリアできません。');
+  const line=op==='ocrCorrect'&&manual?.lines?.find(l=>l.index===body.index);
+  if(op==='ocrCorrect'&&(!line||!canAddOCR(line)||human(line)))
+    throw new Error('対象行がないか、既存文字、保留中または画面で訂正した行です。');
+  return busy('OCR の下書きを確認しています…',async()=>{
+    const ocrState=snapshotOCR({automatic:op==='ocrList',details:op==='ocrCorrect'||op==='ocrList',page});
+    const result=await request(op,{...body,ocrState});
+    if(op==='ocrList')return result;
+    if(op==='ocrRecognize'){
+      const opts={page,model:result.model,orient:result.orient,manual:result.manual??undefined,
+        region:result.region??undefined,review:true};
+      if(!manual){
+        const item=reviewItem(opts,result);
+        item.bridgeDraft=true;
+        if(ocr.applied)resetOCR();
+        addReview(item);indexOCR();
+      }
+      if(background)background.bytes=Math.max(background.bytes,result.cacheBytes||0);
+      paintIndex();
+    }else if(op==='ocrCorrect'){
+      line.text=result.text;line.visible=result.visible;line.bridgeEdited=true;
+      patchOCRLine(line,true);
+    }else if(op==='ocrClear'){
+      for(const n of result.cleared)ocr.pages.delete(n);
+      if(ocr.pages.size)indexOCR();else resetOCR();
+      await clearManualSearch(result.cleared);
+    }else if(op==='ocrExclude'){
+      setIndexExcluded(page,result.excluded);
+      await clearManualSearch([page],true);
+      paintIndex();scheduleIndex(background,50);
+    }
+    showOCR();updateTabLabel(tab);
+    if(state.mode==='ocr')await renderAfterChange();
+    return result;
   });
-  if(applied&&ocr.applied)toast(count+' 行を反映しました。Ctrl+F で検索、Ctrl+S で別名保存できます。');
 }
 async function clearOCR(){
   let pageOnly=false;
@@ -439,7 +507,7 @@ async function clearOCR(){
     &&!await promptUser('訂正を破棄しますか？','反映前の訂正もクリアされます。',['キャンセル','クリア']))return;
   const cleared=pageOnly?[state.page]:[...ocr.pages.keys()];
   if(pageOnly){ocr.pages.delete(state.page);indexOCR()}else resetOCR();
-  clearManualSearch(cleared);
+  await clearManualSearch(cleared);
   showOCR();updateTabLabel(tab);await render();
   toast(state.doc.protected?'画面の認識結果をクリアしました。':'一覧をクリアしました。認識データはファイルを閉じるまで再利用できます。');
 }

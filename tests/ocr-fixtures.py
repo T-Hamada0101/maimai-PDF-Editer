@@ -133,6 +133,24 @@ def check(root):
     def output(case):
         return root / ("ocr-check-" + case) / "partial.pdf"
 
+    # Read the bytes the WebView actually wrote with two independent APIs.
+    # Both saves add a completion hint. Only the explicitly omitted row differs.
+    demo = Path(__file__).resolve().parents[1] / "manual" / "demo.pdf"
+    export, = output("cache").parent.glob("export-*.txt")
+    term = "果樹園"
+    assert term in export.read_text(encoding="utf-8-sig")
+    with closing(pdfium.PdfDocument(demo)) as source, closing(source[0]) as original:
+        pixels = original.render(scale=1).to_pil().tobytes()
+        for case, hits in (("cache", 1), ("omission", 0)):
+            saved = output(case)
+            assert b"%MaimaiOCR1 " in saved.read_bytes()
+            extracted = PdfReader(saved).pages[0].extract_text()
+            assert len(extracted.strip()) > 100 and extracted.count(term) == hits
+            with closing(pdfium.PdfDocument(saved)) as pdf, closing(pdf[0]) as page:
+                with closing(page.get_textpage()) as text:
+                    assert text.get_text_bounded().count(term) == hits
+                assert page.render(scale=1).to_pil().tobytes() == pixels
+    print("PASS TXT first, intentional omission, completion markers and unchanged page rendering")
     check_tokens(root / "tokens.pdf", output("tokens"))
     assert b"%MaimaiOCR1 " not in output("narrow").read_bytes()
     expected = "123467890" + "".join(text for text, _ in CASES[1:])

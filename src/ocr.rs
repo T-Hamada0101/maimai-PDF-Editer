@@ -180,7 +180,7 @@ fn bounding(words: &[Word]) -> [f32; 4] {
     bounds
 }
 
-fn orientation(orient: bool, manual: Option<u64>) -> Result<Option<u32>> {
+pub(crate) fn orientation(orient: bool, manual: Option<u64>) -> Result<Option<u32>> {
     let turn = manual.unwrap_or(0);
     ensure!(
         [0, 90, 180, 270].contains(&turn),

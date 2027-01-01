@@ -76,7 +76,7 @@ try {
     $env:PDF_EDITOR_MIXED=(Resolve-Path -LiteralPath $Mixed).Path
 
     if ($Check) {
-        $files=@('build.rs')+@(Get-ChildItem -LiteralPath '.\src' -File -Filter '*.rs' | Select-Object -ExpandProperty FullName)
+        $files=@('build.rs')+@(Get-ChildItem -LiteralPath '.\src' -Recurse -File -Filter '*.rs' | Select-Object -ExpandProperty FullName)
         & rustfmt --edition 2024 --config skip_children=true --check @files
         if ($LASTEXITCODE -ne 0) { throw 'Rust formatting check failed.' }
         & "$PSScriptRoot\notices.ps1" -Check

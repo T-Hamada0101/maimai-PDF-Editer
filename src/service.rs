@@ -1,5 +1,8 @@
-//! One serialized document session per tab. Only the native UI thread can
-//! construct a path. PDFium, OCR, and image decoding all run in AppContainer.
+//! A serialized session shared by the GUI and local clients. Native dialogs
+//! and the scoped file broker supply paths separately from command data.
+//! PDFium, OCR, and image decoding all run in AppContainer.
+#[path = "print_preview.rs"]
+mod print_preview;
 #[path = "readers.rs"]
 mod readers;
 #[path = "text_scan.rs"]
@@ -261,11 +264,28 @@ fn name(p: &Path) -> String {
         .into_owned()
 }
 
+fn checked_raster(info: &Value, pixels: Vec<u8>) -> Result<crate::pdf::Raster> {
+    let width: i32 = serde_json::from_value(info["w"].clone())?;
+    let height: i32 = serde_json::from_value(info["h"].clone())?;
+    ensure!(
+        (1..=5200).contains(&width)
+            && (1..=5200).contains(&height)
+            && pixels.len() == (width * height * 4) as usize,
+        "画像サイズが不正です。"
+    );
+    Ok(crate::pdf::Raster {
+        width,
+        height,
+        pixels,
+    })
+}
+
 #[derive(Default)]
-struct Session {
+pub(crate) struct Session {
     cover: Option<Vec<u8>>,
     worker: Option<Worker>,
-    meta: Value,
+    pub(crate) meta: Value,
+    pub(crate) ocr: crate::ocr_session::OcrSession,
     file: String,
     pending_export: Option<Request>,
     scan: Option<text_scan::Scan>,
@@ -311,7 +331,7 @@ impl Session {
         self.meta = info.clone();
         Ok(info)
     }
-    fn plan(&self, options: &Value) -> Result<Plan> {
+    pub(crate) fn plan(&self, options: &Value) -> Result<Plan> {
         let sizes: Vec<Size> = self.meta["sizes"]
             .as_array()
             .context("文書を開いてください。")?
@@ -327,14 +347,78 @@ impl Session {
         );
         Plan::new(&sizes, serde_json::from_value(options.clone())?)
     }
+    // WebView-specific adapters stay out of the headless command interface.
     fn run(&mut self, r: Request, ui: &Sender, cancel: &AtomicBool) -> Result<Value> {
+        match r.op.as_str() {
+            "thumbnailReaders" => {
+                self.check_revision(&r)?;
+                self.thumbnail_readers(&r, ui)
+            }
+            "copy" => {
+                self.check_revision(&r)?;
+                ensure!(
+                    self.meta["extract"] == true,
+                    "この文書では文字をコピーできません。"
+                );
+                let text = r.body["text"]
+                    .as_str()
+                    .context("文字を選択してください。")?;
+                crate::dialogs::copy_text(ui.target as _, text)?;
+                Ok(json!(true))
+            }
+            "imageCopy" | "areaCopy" => {
+                let bmp = self.bitmap(r)?;
+                #[cfg(feature = "ui-test")]
+                if std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("artwork-catalog") {
+                    return Ok(json!({"w":bmp.width,"h":bmp.height}));
+                }
+                crate::dialogs::copy_image(
+                    ui.target as _,
+                    bmp.width as u32,
+                    bmp.height as u32,
+                    &bmp.pixels,
+                )?;
+                Ok(json!(true))
+            }
+            _ => {
+                let tab = r.tab;
+                // The GUI flag belongs to the last print job until the next
+                // print starts. It must never cancel a later GUI save.
+                let active = AtomicBool::new(false);
+                let cancel = if r.op == "print" { cancel } else { &active };
+                self.command(r, cancel, &|done, total| {
+                    ui.send(Event::Progress(tab, done, total))
+                })
+            }
+        }
+    }
+    fn bitmap(&mut self, mut r: Request) -> Result<crate::pdf::Raster> {
+        self.check_revision(&r)?;
+        ensure!(
+            self.meta["protected"] == false && self.meta["extract"] == true,
+            "この文書では画像を取得できません。"
+        );
+        r.body["op"] = match r.op.as_str() {
+            "imageCopy" | "imagePng" => json!("imageCopy"),
+            "areaCopy" | "areaPng" => json!("areaCopy"),
+            _ => bail!("画像の操作が不正です。"),
+        };
+        let (info, pixels) = self.worker.as_mut().unwrap().request(r.body, &[])?;
+        checked_raster(&info, pixels)
+    }
+    pub(crate) fn command(
+        &mut self,
+        mut r: Request,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Value> {
         // Complete the print transaction here, not in a later browser
         // callback. Losing focus, cancellation and driver errors must never
         // leave an edited document available for a subsequent print.
         if self.meta["printOnly"] == true && matches!(r.op.as_str(), "print" | "discardPrint") {
             let print = r.op == "print";
             let outcome = if print {
-                self.execute(r, ui, cancel)
+                self.execute(r, cancel, progress)
             } else {
                 Ok(Value::Null)
             };
@@ -359,9 +443,102 @@ impl Session {
                 json!({"printed":print && !cancelled && error.is_none(), "cancelled":cancelled, "error":error, "meta":meta}),
             );
         }
-        self.execute(r, ui, cancel)
+        let op = r.op.clone();
+        if matches!(
+            op.as_str(),
+            "open" | "drop" | "close" | "printers" | "cancelExport"
+        ) {
+            return self.execute(r, cancel, progress);
+        }
+        self.check_revision(&r)?;
+        match op.as_str() {
+            "render" => {
+                r.body["sharedPreview"] = json!(false);
+                let Event::Reply(_, reply) = self.preview(r)? else {
+                    bail!("画像を取得できません。")
+                };
+                return reply;
+            }
+            "imagePng" | "areaPng" => return Ok(preview_url(&self.bitmap(r)?.rgba_png()?)),
+            "searchHits" => {
+                ensure!(
+                    self.meta["protected"] == false && self.meta["extract"] == true,
+                    "この文書では検索できません。"
+                );
+                let page = serde_json::from_value(r.body["page"].clone())?;
+                let limit = r.body["limit"].as_u64().unwrap_or(1000).min(10000) as usize;
+                let text = r.body["text"].as_str().context("本文がありません。")?;
+                let term = r.body["term"].as_str().context("検索語がありません。")?;
+                ensure!(!term.is_empty(), "検索語が空です。");
+                return Ok(Value::Array(crate::edit_api::search_hits(
+                    text, page, term, limit,
+                )));
+            }
+            "ocrRecognize" | "ocrCorrect" | "ocrClear" | "ocrExclude" | "ocrList" | "ocrApply" => {
+                ensure!(
+                    self.meta["protected"] == false && self.meta["extract"] == true,
+                    "この文書ではOCRの下書きを操作できません。"
+                );
+            }
+            _ => {}
+        }
+        if op == "ocrRecognize" {
+            r.body["review"] = json!(true);
+        }
+        self.ocr.before(&op, &mut r.body, &self.meta)?;
+        if op == "ocrFind" && !self.ocr.prepare_find(&mut r.body, &self.meta)? {
+            // Null means this page has no eligible index yet. An empty array
+            // means it was searched and had no matches. Only a cache miss
+            // should be retried by the GUI when recognition completes.
+            return Ok(Value::Null);
+        }
+        match op.as_str() {
+            "ocrCorrect" | "ocrClear" | "ocrExclude" | "ocrList" => {
+                r.body["op"] = json!(op);
+                return self.ocr.review(&r.body, &self.meta);
+            }
+            "ocrRecognize" => {
+                r.op = "ocr".into();
+                let opts = r.body.clone();
+                let reply = self.execute(r, cancel, progress)?;
+                ensure!(!cancel.load(Ordering::Acquire), "認識を中止しました。");
+                return self.ocr.register(&opts, &reply);
+            }
+            "ocrApply" => {
+                r.op = "overlay".into();
+                r.body["ocrDrafts"] = self.ocr.drafts(false, &self.meta);
+            }
+            _ => {}
+        }
+        // No cloning of image data, text, export results or a large page table
+        // on the hot read paths. Only commands changing OCR state need a hook.
+        if !matches!(
+            op.as_str(),
+            "pages"
+                | "overlay"
+                | "image"
+                | "ocrApply"
+                | "undo"
+                | "redo"
+                | "compress"
+                | "save"
+                | "ocrPrime"
+                | "ocrStatus"
+                | "printNote"
+        ) {
+            return self.execute(r, cancel, progress);
+        }
+        let before = self.meta.clone();
+        let mut body = r.body.clone();
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("lines");
+        }
+        let mut reply = self.execute(r, cancel, progress)?;
+        self.ocr
+            .after(&op, &body, &before, &self.meta, &mut reply)?;
+        Ok(reply)
     }
-    fn open_document(&mut self, path: &Path) -> Result<Value> {
+    pub(crate) fn open_document(&mut self, path: &Path) -> Result<Value> {
         let data = read(path, true)?;
         // Failed opens leave the previous document and undo stack intact.
         let mut worker = Worker::new()?;
@@ -372,10 +549,16 @@ impl Session {
         self.scan = None;
         self.thumbnails = None;
         self.worker = Some(worker);
+        self.ocr = Default::default();
         self.pending_export = None;
         self.update(info)
     }
-    fn execute(&mut self, mut r: Request, ui: &Sender, cancel: &AtomicBool) -> Result<Value> {
+    fn execute(
+        &mut self,
+        mut r: Request,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Value> {
         match r.op.as_str() {
             "open" | "drop" => return self.open_document(r.path()?),
             "close" => {
@@ -413,9 +596,6 @@ impl Session {
             _ => {}
         }
         self.check_revision(&r)?;
-        if r.op == "thumbnailReaders" {
-            return self.thumbnail_readers(&r, ui);
-        }
         let writable = self.meta["protected"] == false;
         let print_only = self.meta["printOnly"] == true;
         if matches!(r.op.as_str(), "searchText" | "endSearch") {
@@ -478,24 +658,13 @@ impl Session {
                     output,
                     plan: &plan,
                     cancel,
-                    physical_only: print_only,
+                    physical_only: print_only || r.body["physicalOnly"] == true,
                 };
                 job.send(
                     self.worker.as_mut().unwrap(),
                     self.meta["printDpi"].as_u64().map(|n| n.min(300) as u16),
-                    |done, total| ui.send(Event::Progress(r.tab, done, total)),
+                    progress,
                 )?;
-                return Ok(json!(true));
-            }
-            "copy" => {
-                ensure!(
-                    self.meta["extract"] == true,
-                    "この文書では文字をコピーできません。"
-                );
-                let text = r.body["text"]
-                    .as_str()
-                    .context("文字を選択してください。")?;
-                crate::dialogs::copy_text(ui.target as _, text)?;
                 return Ok(json!(true));
             }
             "textFile" => {
@@ -520,12 +689,11 @@ impl Session {
                 writable && self.meta["extract"] == true,
                 "このPDFでは自動OCRや認識結果の検索はできません。"
             ),
-            "content" | "ocr" | "angle" | "imageCopy" | "areaCopy" | "imageBoxes"
-            | "figureBoxes" | "objectBoxes" => {}
+            "content" | "ocr" | "angle" | "imageBoxes" | "figureBoxes" | "objectBoxes" => {}
             _ => bail!("未対応の操作です。"),
         }
         let mut blob = Vec::new();
-        if r.op == "pages" && r.body["action"] == "insert" {
+        if r.op == "pages" && matches!(r.body["action"].as_str(), Some("insert" | "appendImage")) {
             let pdf = is_pdf(r.path()?);
             blob = read(r.path()?, pdf)?;
             if !pdf {
@@ -538,22 +706,15 @@ impl Session {
         let query = std::mem::take(&mut r.body);
         let worker = self.worker.as_mut().unwrap();
         let (info, data) = worker.request(query, &blob)?;
+        // Export and OCR save generate the complete result in AppContainer.
+        // A cancellation received during generation must leave no output.
+        if extract || matches!(r.op.as_str(), "save" | "export") {
+            ensure!(!cancel.load(Ordering::Acquire), "保存を中止しました。");
+        }
         if extract {
             return write(r.output()?, &data);
         }
         match r.op.as_str() {
-            "imageCopy" | "areaCopy" => {
-                let w = serde_json::from_value(info["w"].clone())?;
-                let h = serde_json::from_value(info["h"].clone())?;
-                // Exercise real PDF rendering without replacing the user's clipboard.
-                #[cfg(feature = "ui-test")]
-                if std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("artwork-catalog") {
-                    ensure!(data.len() == w as usize * h as usize * 4, "invalid bitmap");
-                    return Ok(info);
-                }
-                crate::dialogs::copy_image(ui.target as _, w, h, &data)?;
-                Ok(json!(true))
-            }
             "content" | "editBounds" | "ocr" | "ocrPrime" | "ocrStatus" | "ocrFind" | "ocrPlan"
             | "cancelOcrSave" | "angle" | "imageBoxes" | "figureBoxes" | "objectBoxes" => Ok(info),
             "export" => Ok(json!({"output":write(r.output()?,&data)?,"report":info})),

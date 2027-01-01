@@ -15,9 +15,11 @@ param(
     [switch] $MixedAll,
     [switch] $Virtual,
     [string] $LargePdf,
-    [switch] $NavigationOnly
+    [switch] $NavigationOnly,
+    [switch] $GuiBridgeOnly
 )
 $ErrorActionPreference='Stop'
+if ($NavigationOnly -and $GuiBridgeOnly) { throw 'Choose one test subset.' }
 $exePath=(Resolve-Path -LiteralPath $Exe).Path
 $source=(Resolve-Path -LiteralPath $Pdf).Path
 $second=if ($Supplement) { (Resolve-Path -LiteralPath $Supplement).Path }
@@ -98,6 +100,15 @@ function Invoke-EditorTest([string]$Name,[string]$Size,[string]$Kind,[string]$Do
         if ($Kind -eq 'full' -and $captures.Count -lt 10) { throw 'Screenshots missing' }
         if ($Kind -eq 'protected-ocr' -and $captures.Count) { throw 'Unexpected screenshot of protected PDF' }
         if ($Kind -eq 'protected-fixture' -and $captures.Count -ne 2) { throw 'Missing review screenshots' }
+        if ($Kind -eq 'gui-bridge') {
+            if ($Name -eq 'gui-bridge-protected') {
+                if (!$log.Contains('bridge protected document denied') -or $captures.Count) {
+                    throw 'Protected tab was not rejected before sharing'
+                }
+            } elseif (!$log.Contains('bridge OCR, detach and tab-close revoke') -or $captures.Count -ne 2) {
+                throw 'Incomplete GUI to MCP test'
+            }
+        }
         if ($Kind -eq 'tabs') {
             if (!$log.Contains('tabs passed') -or $captures.Count -lt 2) { throw 'Incomplete tab test' }
             for ($i=0; $i -lt $tabFiles.Count; $i++) {
@@ -130,13 +141,25 @@ function Invoke-EditorTest([string]$Name,[string]$Size,[string]$Kind,[string]$Do
     Write-Output "PASS $Name"
 }
 try {
+    Invoke-EditorTest 'gui-bridge' '1376x888' 'gui-bridge'
+    if ($ProtectedPdf) {
+        Invoke-EditorTest 'gui-bridge-protected' '1152x760' 'gui-bridge' (Resolve-Path -LiteralPath $ProtectedPdf).Path
+    }
+    if ($GuiBridgeOnly) {
+        Write-Output "Results $OutputDirectory"
+        return
+    }
     Invoke-EditorTest 'worker' '1376x888' 'worker'
     Invoke-EditorTest 'home' '1152x760' 'home'
     Invoke-EditorTest 'navigation' '920x620' 'navigation'
     Invoke-EditorTest 'grid-edits' '920x620' 'grid-edits'
+    Invoke-EditorTest 'clipped-text' '1100x740' 'clipped-text' (Join-Path $project 'manual\demo.pdf')
     if ($LargePdf) { Invoke-EditorTest 'large-pages' '1024x688' 'large-pages' (Resolve-Path -LiteralPath $LargePdf).Path }
     Invoke-EditorTest 'background' '1376x888' 'background'
     Invoke-EditorTest 'ocr-save' '920x620' 'ocr-save'
+    foreach ($case in 'cache','omission') {
+        Invoke-EditorTest "ocr-check-$case" '1100x740' "ocr-check-$case" (Join-Path $project 'manual\demo.pdf')
+    }
     if ($OcrRegressionPython -and !$NavigationOnly) {
         $scan=Join-Path $OutputDirectory 'worker\extracted.pdf'
         foreach ($case in 'model','scope','clear','split','empty','inactive') {
