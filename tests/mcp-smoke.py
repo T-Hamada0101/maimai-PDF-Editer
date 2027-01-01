@@ -231,6 +231,17 @@ def access_checks(exe, root, protected):
         c.call("pdf_open",path="absent.pdf",fails="file_unavailable")
         (root/"corrupt.pdf").write_bytes(b"invalid PDF data")
         c.call("pdf_open",path="corrupt.pdf",fails="*")
+        (root/"review.pdf").write_bytes(fixture()+b"extra data")
+        c.call("pdf_open",path="review.pdf",fails="pdf_review_required")
+        # EOF outside the bounded preflight window is unconfirmed, even for padding.
+        (root/"no-visible-eof.pdf").write_bytes(fixture()+b" "*65536)
+        c.call("pdf_open",path="no-visible-eof.pdf",fails="pdf_review_required")
+        assert c.call("pdf_capabilities")["open_documents"]==0
+        check=c.open("native.pdf")
+        assert c.call("pdf_info",check)["input_check"]=="basic_passed"
+        c.call("pdf_page_edit",check,action="insert",pages=[1],at=1,path="review.pdf",fails="pdf_review_required")
+        assert not c.call("pdf_info",check)["dirty"]
+        c.call("pdf_close",check)
         c.call("pdf_open",path="native.pdf",files=["native.pdf"],fails="invalid_arguments")
         alias=root/"alias.pdf"
         os.link(root/"native.pdf",alias)
@@ -728,7 +739,8 @@ def main():
         shutil.copyfile(opt.protected,root/"protected.pdf")
     (root/"native.pdf").write_bytes(fixture())
     (root/"long.pdf").write_bytes(fixture(18))
-    (root/"padded.pdf").write_bytes(fixture()+b" "*65536)
+    # Keep the same compressible data, before startxref so EOF and xref stay valid.
+    (root/"padded.pdf").write_bytes(fixture().replace(b"startxref",b" "*65536+b"\nstartxref"))
     (base/"outside.pdf").write_bytes(fixture())
     originals={f:digest(f) for f in root.iterdir() if f.is_file()}
     if opt.only in (None,"access"):

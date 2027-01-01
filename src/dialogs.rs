@@ -201,7 +201,7 @@ pub fn pick(parent: HWND, kind: &str, suggestion: &str) -> Result<Option<Selecti
         if save {
             opts |= FOS_OVERWRITEPROMPT;
         } else {
-            opts |= FOS_FILEMUSTEXIST;
+            opts |= FOS_FILEMUSTEXIST | windows::Win32::UI::Shell::FOS_NODEREFERENCELINKS;
         }
         picker.SetOptions(opts)?;
         picker.SetTitle(&HSTRING::from(title))?;

@@ -16,7 +16,7 @@
   --primary:#1964c7;--primary-hover:#1e6dd5;--shadow:0 6px 24px #0005;
 }
 /* PDF pages stay white in both themes. Lighten confidence colors only on dark UI surfaces. */
-:root.dark :is(#ocr,#indexFoot){--ok:#5bd9cb;--warn:#ffc774;--bad:#ff8a96;--unknown:#afbbcc}
+:root.dark :is(#ocr,#indexFoot,#safetyFoot){--ok:#5bd9cb;--warn:#ffc774;--bad:#ff8a96;--unknown:#afbbcc}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0;overflow:hidden;background:var(--surface);color:var(--fg)}
@@ -180,6 +180,28 @@ svg.ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.85;s
 }
 footer{display:flex;align-items:center;width:100%;gap:10px;flex:none;background:var(--surface);color:var(--muted);font-size:12px;height:26px;padding:0 8px;container-type:inline-size}
 footer button{min-height:0;height:24px;padding:0 4px}
+#safetyFoot{gap:4px;font-size:12px;flex:none;color:var(--muted)}
+#safetyFoot[data-level=basic]{color:var(--ok)}
+#safetyFoot[data-level=full]{color:var(--accent)}
+#safetyFoot[data-level=warn]{color:var(--warn)}
+#safetyFoot[data-level=high]{color:var(--bad)}
+@container (width < 570px){#safetyFoot span{display:none}}
+@container (width < 390px){#modeName,#measure,#indexAction{display:none}}
+.linkMap{position:absolute;inset:0;pointer-events:none}
+.linkMap .pdfLink{position:absolute;pointer-events:auto;min-height:0;min-width:0;padding:0;border:0;background:transparent;border-radius:1px;cursor:pointer}
+.linkMap .pdfLink:is(:focus-visible,:hover){outline:2px solid #1267d2;background:#1979ea17}
+.linkMap .pdfLink[data-risk="1"]{outline:1.5px dashed #b56606}
+.linkMap .pdfLink:is([data-risk="2"],[data-risk="3"]){outline:2px solid #c7283b;background:#db224310}
+.linkMap .pdfLink:focus-visible{box-shadow:0 0 0 5px #1267d2}
+#linkNotice{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;width:max-content;max-width:94%;padding:5px 8px 5px 12px;background:var(--surface);color:var(--fg);border-left:4px solid #cf3844;border-radius:6px;box-shadow:var(--shadow);font-size:13px;cursor:auto;z-index:4}
+#linkNotice button{min-height:25px;padding:2px 7px;flex:none}
+#linkNotice span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+dialog:has(.safetySummary){width:min(560px,94vw)}
+.safetySummary p,.linkField{margin:6px 0}
+.linkField small,.safetySummary small{display:block;color:var(--muted)}
+.linkField bdi,.fullAddress{direction:ltr;unicode-bidi:isolate;overflow-wrap:anywhere;font-family:Consolas,monospace}
+.linkField:first-child bdi{font-size:17px;font-weight:bold}
+.checkReason{border-left:3px solid #c07b18;padding:4px 9px;background:#ce8c1212}
 #viewTrail{display:flex;align-items:center;flex:none;gap:1px}
 #viewTrail button{width:28px;color:var(--accent2);border-radius:4px}
 #viewTrail button:disabled{color:var(--muted);opacity:.42}

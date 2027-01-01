@@ -570,14 +570,14 @@ impl Host {
                     peer.call(r)?;
                     return Ok(None);
                 }
-                if std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("tabs") {
-                    if stage == "tab-files" {
-                        self.browser.test_tab_files()?;
-                        return Ok(yes);
-                    }
-                    if stage == "tab-count" {
-                        return Ok(Some(json!(self.sessions.len())));
-                    }
+                if stage == "tab-count" {
+                    return Ok(Some(json!(self.sessions.len())));
+                }
+                if stage == "tab-files"
+                    && std::env::var("PDF_EDITOR_TEST_CASE").as_deref() == Ok("tabs")
+                {
+                    self.browser.test_tab_files()?;
+                    return Ok(yes);
                 }
                 if stage == "save-test"
                     && matches!(

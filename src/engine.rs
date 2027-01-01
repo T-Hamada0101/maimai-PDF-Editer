@@ -245,6 +245,9 @@ impl Engine {
         let doc = self.doc.as_ref().context("PDFを開いてください。")?;
         let page = q["page"].as_u64().unwrap_or(1) as usize;
         match op {
+            "safetyPage" => Ok((doc.inspect_links(page, q["all"] == true)?, vec![])),
+            "safetyStructure" => Ok((json!(doc.inspect_structure()), vec![])),
+            "safetySnapshot" => Ok((Value::Null, doc.snapshot().as_ref().clone())),
             "render" => Ok((
                 json!({}),
                 doc.preview(

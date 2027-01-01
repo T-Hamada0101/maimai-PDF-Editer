@@ -106,6 +106,7 @@ function cancelTask(){
   if(!state.cmd||$('cancel').hidden)return;
   state.cmd.cancel=true;$('cancel').disabled=true;busyInfo('処理を中止しています…');
   if(state.cmd.print)native('cancelPrint').catch(()=>{});
+  if(state.cmd.inspection)state.cmd.inspection.native('cancelPrint').catch(()=>{});
 }
 function usable(){return active()&&state.doc&&!state.home}
 function editable(){return usable()&&!state.doc.protected}
@@ -228,6 +229,8 @@ function resetView(){
   updateFitButton();
 }
 function loadMeta(meta,page,reset=true,newFile=false,change=null){
+  resetSafety(newFile?meta.inputReview?.notes||[]:[...new Set([...safety.input,...meta.insertWarnings||[]])]);
+  if(meta.inputReview?.report)safety.report=meta.inputReview.report;
   if(newFile)reviewHistory.clear();
   state.doc=meta;state.epoch++;state.frame++;
   state.page=clamp(page,1,total());state.anchor=state.page;state.pages=new Set([state.page]);
@@ -251,13 +254,18 @@ async function openDoc(kind='open',files){
   // A cancelled picker or an unreadable PDF must leave the current tab intact.
   // Reuse the home tab only while it has no document.
   const target=state.doc?makeTab():tab;
-  const meta=await busy('PDF を開いています…',async()=>{
+  let meta=await busy('PDF を開いています…',async()=>{
     try{return await target.native(kind,{},files)}
     catch(error){
       await target.native('close').catch(()=>{});
       throw error;
     }
   });
+  if(meta?.reviewTicket!=null){
+    let accepted=false;
+    try{meta=await reviewedInput(target,meta);accepted=!!meta}
+    finally{if(!accepted)await target.native('close').catch(()=>{})}
+  }
   if(!meta)return;
   if(target!==tab){openTabs.push(target);mountTab(target)}
   await target.loadDocument(meta);
@@ -273,6 +281,7 @@ async function loadDocument(meta){
   await Promise.all([render(),native('caption',{file:meta.file})]);
 }
 function suspend(){
+  if(state.doc)native('linkCancel').catch(()=>{});
   updateTabLabel(tab);
   releaseThumbReaders();
   clearTimeout(renderTimer);clearTimeout(background?.timer);
@@ -297,6 +306,7 @@ async function resumeView(){
   await render();
 }
 function clearDocument(){
+  resetSafety();
   forgetBridge();
   excludedAuto.clear();reviewHistory.clear();
   state.epoch++;state.frame++;state.doc=null;state.home=true;state.content=null;
@@ -350,7 +360,8 @@ async function mutate(op,body={},page=state.page,commitOCR=null){
   if(!editable()&&!allowPrintChange(op,body))return false;
   if((op==='undo'||op==='redo')&&editModified()&&!await confirmEditLoss())return false;
   if(!commitOCR&&losesCorrections(op,body)&&!await promptUser('未反映の OCR 訂正があります','変更対象のページの認識結果と訂正がクリアされます。',['キャンセル','続行']))return false;
-  const meta=await busy('変更を反映しています…',()=>request(op,{...body,ocrState:snapshotOCR()}));
+  let meta=await busy('変更を反映しています…',()=>request(op,{...body,ocrState:snapshotOCR()}));
+  if(meta?.reviewTicket!=null)meta=await reviewedInput(tab,meta,true);
   if(!meta)return false;
   const restore=meta.protected?[]:carryReview(op,meta,!!commitOCR,body);
   delete meta.ocrOrigins;
@@ -569,6 +580,7 @@ async function render(keyNavigation=false){
   if(state.mode==='text'&&state.content)editTools();
   try{await Promise.all(promises)}
   catch(e){if(frame===state.frame)throw e;}
+  if(frame===state.frame)scheduleSafety(frame);
 }
 function textLayer(n,data){
   const area=layer(n);if(!area)return;
@@ -1130,23 +1142,23 @@ function dispatch(name,event){
   if(!active()||!actions[name])return;
   if(name==='stopAI')return run(actions.stopAI);
   if(tab.bridgeBusy&&!['minimize','maximize'].includes(name))return toast('AI 連携の処理中です。');
-  if(dropping&&!['maximize','minimize'].includes(name))return toast('PDF を開いています。');
+  if(dropping&&!['maximize','minimize','cancel'].includes(name))return toast('PDF を開いています。');
   const closingPrint=name==='closeFile'&&(!event?.tab||event.tab===tab)&&state.cmd?.print&&state.doc?.printOnly;
   if(state.cmd&&!closingPrint&&!['quit','maximize','minimize','cancel'].includes(name)){toast('処理の完了をお待ちください。');return}
   if($('dialog').open)return;
   return run(()=>actions[name](event));
 }
 let dragging,space=false,ignoreClick=false;
-function documentPoint(e){
-  const node=layer().parentElement;
+function documentPoint(e,n=state.page){
+  const node=layer(n).parentElement;
   const r=node.getBoundingClientRect();
   let x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
-  switch(visibleAngle(state.page)){
+  switch(visibleAngle(n)){
     case 90:[x,y]=[y,1-x];break;
     case 180:x=1-x;y=1-y;break;
     case 270:[x,y]=[1-y,x];break;
   }
-  const [w,h]=points();
+  const [w,h]=points(n);
   return [clamp(x*w,0,w),clamp(y*h,0,h)];
 }
 function bindPointer(){
@@ -1157,7 +1169,7 @@ function bindPointer(){
   };
   $('grip').ondblclick=()=>{delete state.widths[drawerKey()];layout();run(render)};
   $('viewport').onpointerdown=e=>{
-    if(e.button!==0||e.target.closest('button,#floatBar')||state.cmd)return;
+    if(e.button!==0||e.target.closest('button:not(.pdfLink),#floatBar')||state.cmd)return;
     if(!state.hand&&!space&&state.mode==='read')return;
     if(state.mode==='ocr'&&ocr.selecting&&!space&&layer()?.contains(e.target)){
       ocr.box=null;

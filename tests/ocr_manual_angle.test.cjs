@@ -15,6 +15,7 @@ function extract(source,name){
 }
 const app=read('app.js'),save=read('ocr-save.js'),ocrSource=read('ocr.js');
 const code=[
+  extract(read('safety.js'),'resetSafety'),
   ...['loadMeta','mutate','visibleAngle'].map(n=>extract(app,n)),
   extract(save,'carryReview'),
   ...['recognitionOptions','recognitionKey','currentDraft'].map(n=>extract(ocrSource,n))
@@ -26,8 +27,10 @@ function setup(manual,orient,mapping){
     content:null,mode:'ocr',auto:true,angles:new Map([[1,180]]),autoAngles:new Map()};
   if(manual!=null)state.angles.set(2,manual);
   const ocr={applied:false,pages:new Map()};
-  const elements={orient:{checked:orient},stage:{replaceChildren:noop}};
+  const elements={orient:{checked:orient},stage:{replaceChildren:noop},linkNotice:{hidden:false}};
   const context={state,ocr,reviewHistory:new Map(),excludedAuto:new Set(),structuredClone,
+    safety:{input:['source'],pages:new Map([[2,{}]]),shown:new Set([2]),report:{pages:2}},
+    safetyStatus:noop,clearTimeout,
     $:id=>elements[id],clamp:(n,a,b)=>Math.min(b,Math.max(a,n)),total:()=>4,
     editable:()=>true,losesCorrections:()=>false,snapshotOCR:()=>({}),
     busy:(_,run)=>run(),
@@ -48,6 +51,10 @@ function setup(manual,orient,mapping){
   for(const page of [2,3])for(const manual of [0,90,270]){
     const {context,state,draft}=setup(manual,true,[[page,1]]);
     assert.equal(await context.mutate('blank'),true);
+    assert.equal(context.safety.pages.size,0);
+    assert.equal(context.safety.shown.size,0);
+    assert.equal(context.safety.report,null);
+    assert.deepEqual([...context.safety.input],['source']);
     assert.deepEqual([...state.angles],[[page,manual]]);
     assert.equal(context.currentDraft(context.recognitionOptions(page,'m')),draft);
     // An explicit angle, including 0, still wins over automatic orientation.

@@ -5,6 +5,8 @@
 mod print_preview;
 #[path = "readers.rs"]
 mod readers;
+#[path = "service_safety.rs"]
+mod service_safety;
 #[path = "text_scan.rs"]
 mod text_scan;
 #[path = "thumbnails.rs"]
@@ -129,7 +131,7 @@ impl Service {
                 // on the normal document-open error path, even for slow drives.
                 let mut prepared = startup.map(|file| {
                     let path = std::path::absolute(file)?;
-                    let mut info = state.open_document(&path)?;
+                    let mut info = state.gui_input(path, 0, None)?;
                     // Only a hint for the first view. A failed render must
                     // not prevent a valid document from opening.
                     if let Some(worker) = state.worker.as_mut()
@@ -192,7 +194,7 @@ impl Service {
         self.protected.load(Ordering::Acquire)
     }
     pub fn submit(&self, r: Request) -> Result<()> {
-        if r.op == "print" {
+        if matches!(r.op.as_str(), "print" | "safetyDetail") {
             self.cancel.store(false, Ordering::Release);
         }
         self.tx
@@ -282,6 +284,10 @@ fn checked_raster(info: &Value, pixels: Vec<u8>) -> Result<crate::pdf::Raster> {
 
 #[derive(Default)]
 pub(crate) struct Session {
+    review: Option<service_safety::Pending>,
+    inserting: Option<Vec<u8>>,
+    generation: u64,
+    link_ticket: Option<service_safety::LinkTicket>,
     cover: Option<Vec<u8>>,
     worker: Option<Worker>,
     pub(crate) meta: Value,
@@ -318,6 +324,8 @@ impl Session {
     }
     fn update(&mut self, mut info: Value) -> Result<Value> {
         if info["rev"] != self.meta["rev"] {
+            self.link_ticket = None;
+            self.generation += 1;
             self.cover = None;
             self.scan = None;
             self.thumbnails = None;
@@ -350,6 +358,18 @@ impl Session {
     // WebView-specific adapters stay out of the headless command interface.
     fn run(&mut self, r: Request, ui: &Sender, cancel: &AtomicBool) -> Result<Value> {
         match r.op.as_str() {
+            "open" | "drop" => self.gui_input(r.path()?.to_owned(), r.id, None),
+            "pages" if r.body["action"] == "insert" && is_pdf(r.path()?) => {
+                self.check_revision(&r)?;
+                self.gui_input(r.path()?.to_owned(), r.id, Some(r))
+            }
+            "reviewCancel" | "reviewProceed" => self.decide_input(&r),
+            "linkCancel" => {
+                self.link_ticket = None;
+                Ok(Value::Null)
+            }
+            "safetyPage" | "openLink" | "linkAddress" => self.gui_links(&r, ui),
+            "safetyDetail" => self.detailed(&r, ui, cancel),
             "thumbnailReaders" => {
                 self.check_revision(&r)?;
                 self.thumbnail_readers(&r, ui)
@@ -540,10 +560,19 @@ impl Session {
     }
     pub(crate) fn open_document(&mut self, path: &Path) -> Result<Value> {
         let data = read(path, true)?;
+        if !crate::safety::quick(path, &data)?.is_empty() {
+            return Err(crate::safety::InputWarning.into());
+        }
+        self.open_bytes(path, data)
+    }
+    fn open_bytes(&mut self, path: &Path, data: Vec<u8>) -> Result<Value> {
         // Failed opens leave the previous document and undo stack intact.
         let mut worker = Worker::new()?;
         let (info, _) = worker.request(json!({"op":"load"}), &data)?;
         self.file = name(path);
+        self.generation += 1;
+        self.link_ticket = None;
+        self.review = None;
         // Opening another document can reuse the same numeric revision.
         self.cover = None;
         self.scan = None;
@@ -695,7 +724,15 @@ impl Session {
         let mut blob = Vec::new();
         if r.op == "pages" && matches!(r.body["action"].as_str(), Some("insert" | "appendImage")) {
             let pdf = is_pdf(r.path()?);
-            blob = read(r.path()?, pdf)?;
+            blob = if pdf && let Some(bytes) = self.inserting.take() {
+                bytes
+            } else {
+                let data = read(r.path()?, pdf)?;
+                if pdf && !crate::safety::quick(r.path()?, &data)?.is_empty() {
+                    return Err(crate::safety::InputWarning.into());
+                }
+                data
+            };
             if !pdf {
                 r.body["action"] = json!("appendImage");
             }

@@ -100,6 +100,7 @@ fn source() -> String {
             ),
         )
         .replace("/*APP_JS*/", include_str!("../ui/app.js"))
+        .replace("/*SAFETY_JS*/", include_str!("../ui/safety.js"))
         .replace("/*GUI_BRIDGE_JS*/", include_str!("../ui/gui-bridge.js"))
         .replace("/*NAVIGATION_JS*/", include_str!("../ui/navigation.js"))
         .replace("/*OCR_JS*/", include_str!("../ui/ocr.js"))

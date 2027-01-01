@@ -16,6 +16,7 @@ mod output;
 mod pdf;
 mod print_edits;
 mod printer;
+mod safety;
 mod sandbox;
 mod service;
 

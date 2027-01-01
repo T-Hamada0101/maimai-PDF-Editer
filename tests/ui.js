@@ -1,6 +1,21 @@
 // Embedded only with --features ui-test. Uses real WebView2 and production
 // commands. The opt-in virtual case is limited to Microsoft Print to PDF.
 const testStage=stage=>native('test',{stage});
+const reviewSteps=[];
+const startupDialog=tab.id===1&&setInterval(()=>{
+  if(!state.settings?.test)return;
+  if(!['safety-review','safety-cancel'].includes(state.settings.test)||reviewSteps.length>=2){clearInterval(startupDialog);return}
+  const dialog=$('dialog');
+  if(!dialog.open)return;
+  const choice=dialog.querySelector('.choices button:last-child');
+  if(state.settings.test==='safety-cancel'){
+    reviewSteps.push(dialog.querySelector('.description').textContent);
+    clearInterval(startupDialog);dialog.querySelector('.choices button').click();return;
+  }
+  if(choice.textContent!==['詳細検査（推奨）','隔離したまま開く'][reviewSteps.length])return;
+  reviewSteps.push(dialog.querySelector('.description').textContent);
+  choice.click();
+},50);
 listen(window,'error',e=>testStage('fail:'+e.message+' line '+e.lineno));
 listen(window,'unhandledrejection',e=>testStage('fail:unhandled '+String(e.reason)));
 async function checkObjectRegion(assert,shot){
@@ -99,6 +114,60 @@ async function runChecks(){
   };
   try{
     checkProtection();
+    if(state.settings.test==='safety-cancel'){
+      assert(reviewSteps.length===1&&reviewSteps[0].includes('終了記号')&&!state.doc,'review cancelled');
+      assert(await testStage('tab-count')===0,'cancel retained a worker');
+      await testStage('done');return;
+    }
+    if(state.settings.test==='safety-review'){
+      assert(reviewSteps.length===2&&reviewSteps[0].includes('終了記号')&&reviewSteps[1].includes('2 / 2'),'expected two-step review');
+      assert(safety.input.length===1&&safety.report?.alerts===2,'review findings lost');
+      assert(state.doc.sizes.length===2&&!state.doc.dirty,'review modified document');
+      await testStage('done');return;
+    }
+    if(state.settings.test==='safety'){
+      if(!background.paused)toggleIndex();
+      await waitForUI(()=>safety.pages.has(1),'link overlay',8000);
+      const first=safety.pages.get(1);
+      assert(first.links.length===3,'expected 3 links');
+      assert(first.links[0].level===2&&first.links[0].host==='other.test','host mismatch');
+      assert(first.links[1].level===0&&first.links[1].host==='example.test','matching link');
+      assert(first.links[2].level===3,'unsupported scheme');
+      assert(!first.links[0].url&&!$('linkNotice').hidden&&all('.pdfLink').length===3,'warning and overlays');
+      const button=all('.pdfLink')[0];
+      actions.locateSafety();
+      assert(document.activeElement===button,'locate link');
+      button.click();
+      await waitForUI(()=>$('dialog').open,'warning dialog');
+      assert($('dialogMessage').textContent.includes('other.test')&&!$('dialog').textContent.includes('ブラウザーで開く'),'no direct launch');
+      $('dialog').querySelector('.choices button').click();
+      await paint();
+      const ticket={page:1,index:0,generation:first.generation};
+      const {token}=await request('linkAddress',ticket);
+      const result=await request('openLink',{...ticket,token,url:'https://ignored.test/'});
+      assert(result.testHost==='other.test','host must re-read the PDF');
+      await request('openLink',{...ticket,token}).then(()=>assert(false,'ticket replay'),()=>{});
+      const pending=await request('linkAddress',ticket);
+      await request('linkCancel');
+      await request('openLink',{...ticket,token:pending.token}).then(()=>assert(false,'cancelled ticket'),()=>{});
+      await request('linkAddress',{...ticket,index:2}).then(()=>assert(false,'blocked target exposed'),()=>{});
+      const inspection=detailedSafety(tab);
+      cancelTask();
+      const partial=await inspection;
+      assert(partial.total===2&&partial.pages<2&&!state.doc.dirty,'cancel incomplete inspection');
+      const report=await detailedSafety(tab);
+      assert(report.pages===2&&report.count===3&&report.alerts===2,'detailed '+JSON.stringify(report));
+      await go(2);await waitForUI(()=>safety.pages.has(2),'second page',8000);
+      assert(!all('.pdfLink').length&&$('linkNotice').hidden,'old overlays');
+      await go(1);assert(all('.pdfLink').length===3&&$('linkNotice').hidden,'cached page');
+      await actions.hand();assert(!all('.pdfLink').length,'selection mode');await actions.hand();
+      await mutate('pages',{action:'rotate',pages:[1],angle:90},1);
+      await waitForUI(()=>safety.pages.has(1),'rotated links');
+      assert(safety.pages.get(1).links[0].level===2&&all('.pdfLink').length===3,'rotated warning');
+      await mutate('undo',{},1);
+      await request('linkAddress',ticket).then(()=>assert(false,'stale ticket'),()=>{});
+      await testStage('done');return;
+    }
     if(state.settings.test==='clipped-text'){
       await checkClippedText(assert);
       await testStage('done');return;

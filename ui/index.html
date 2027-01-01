@@ -60,6 +60,7 @@
   <div id="work">
     <div id="viewport" tabindex="0" role="region" aria-label="PDF プレビュー">
       <div id="stage"></div>
+      <div id="linkNotice" role="status" hidden><span></span><button data-act="locateSafety">該当箇所</button><button data-act="safety">詳細</button><button data-act="dismissSafety" aria-label="通知を閉じる">×</button></div>
     </div>
     <div id="gridView" hidden>
       <div class="row">
@@ -84,6 +85,7 @@
         <button data-act="viewForward" data-i="back" title="次の表示に進む  Alt+→" aria-label="次の表示に進む" aria-keyshortcuts="Alt+ArrowRight" disabled></button>
       </div>
       <span id="measure"></span><span id="modeName"></span><span class="spring" id="status"></span>
+      <button id="safetyFoot" data-act="safety" title="PDF の検査"><svg width="15" height="16" viewBox="0 0 18 20" aria-hidden="true"><path d="M9 1 16.5 4V9Q16 16 9 19Q2 16 1.5 9V4Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 6v5m0 1.5V14" stroke="currentColor" stroke-width="2"/></svg><span>検査</span></button>
       <button id="indexFoot" data-act="toggleIndex" hidden><span id="indexCount"></span><span id="indexAction"></span></button>
       <div id="zoomControl" role="group" aria-label="表示倍率">
         <button data-act="fitPage" title="ページ全体を表示  Ctrl+0" aria-keyshortcuts="Control+0" id="scale"></button>
@@ -163,6 +165,7 @@
     </section>
   </div>
   <div class="guideTips">
+    <p><strong>PDF の検査</strong>　下部の盾から全ページを検査できます。閲覧中にリンクを押すと接続先を確認できます。紙面の表示と接続先が違う場合は開かず、送信者に確認してください。</p>
     <p><strong>ページ編集</strong>　小・標準・大で一覧の表示サイズを切り替えます。サムネイルをダブルクリックすると、そのページを閲覧できます。</p>
     <p><strong>タブで開く</strong>　「開く」、<kbd>Ctrl+O</kbd>、ドラッグ＆ドロップで別の PDF を開くと、新しいタブに切り替わります。元のタブには編集中の内容と表示位置が残ります。</p>
     <p><strong>スキャンの文字を探す</strong>　画面下の「検索用OCR」で自動認識を一時停止・再開できます。変換・印刷プレビュー中は次のページの認識を待ちます。</p>
@@ -180,6 +183,7 @@
 /*TABS_JS*/
 function createEditor(tab){
 /*APP_JS*/
+/*SAFETY_JS*/
 /*GUI_BRIDGE_JS*/
 /*NAVIGATION_JS*/
 /*OCR_JS*/

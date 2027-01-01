@@ -7,6 +7,8 @@ use subsetter::GlyphRemapper;
 
 #[path = "figures.rs"]
 mod figures;
+#[path = "pdf_safety.rs"]
+mod pdf_safety;
 #[path = "placed_text.rs"]
 mod placed_text;
 pub(crate) use placed_text::PlacedGlyph;

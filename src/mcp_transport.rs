@@ -172,9 +172,16 @@ fn ingest(mut input: impl BufRead, tx: mpsc::SyncSender<Job>, pending: Pending) 
 fn result(value: Result<ToolResult>, structured: bool) -> Value {
     let failed = value.is_err();
     let ToolResult { data, image } = value.unwrap_or_else(|e| {
-        let code = e
-            .downcast_ref::<Fault>()
-            .map_or("operation_failed", |err| err.code);
+        let code = e.downcast_ref::<Fault>().map_or_else(
+            || {
+                if e.is::<crate::safety::InputWarning>() {
+                    "pdf_review_required"
+                } else {
+                    "operation_failed"
+                }
+            },
+            |err| err.code,
+        );
         // The outer context contains the user-facing message, never a chain of
         // native errors or a dump of the input document, code, or command.
         let message: String = e.to_string().chars().take(512).collect();

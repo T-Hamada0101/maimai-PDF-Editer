@@ -139,15 +139,17 @@ pub fn isolated() -> bool {
 enum WorkerRole {
     Document,
     Reader,
+    Inspector,
 }
 
 fn container_sid(role: WorkerRole) -> Result<Sid> {
     let mut raw_sid = null_mut();
     let name = wide(OsStr::new(crate::config::RENDER_PROFILE));
-    // A reader only exists alongside an initialized document worker.
+    // An inspector can be the first worker ever started for this user.
+    // Only ordinary readers always have an initialized document worker.
     // Concurrent CreateAppContainerProfile calls for the same profile can
     // fail. Resolve that same profile's SID separately for each reader.
-    if matches!(role, WorkerRole::Document) {
+    if !matches!(role, WorkerRole::Reader) {
         let hr = unsafe {
             Isolation::CreateAppContainerProfile(
                 name.as_ptr(),
@@ -211,7 +213,7 @@ fn start(role: WorkerRole) -> Result<(OwnedHandle, File, File)> {
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
     limits.ProcessMemoryLimit = match role {
         WorkerRole::Document => 3 * 1024 * 1024 * 1024,
-        WorkerRole::Reader => 512 * 1024 * 1024,
+        WorkerRole::Reader | WorkerRole::Inspector => 512 * 1024 * 1024,
     };
     unsafe {
         check(SetInformationJobObject(
@@ -347,11 +349,14 @@ impl Worker {
         // A slow helper can be dropped and its page retried on the main worker.
         Self::launch(WorkerRole::Reader)
     }
+    pub fn inspector() -> Result<Self> {
+        Self::launch(WorkerRole::Inspector)
+    }
     fn launch(role: WorkerRole) -> Result<Self> {
         let (job, tx, rx) = start(role)?;
         let timeout = Duration::from_secs(match role {
             WorkerRole::Document => 300,
-            WorkerRole::Reader => 5,
+            WorkerRole::Reader | WorkerRole::Inspector => 5,
         });
         let job = Arc::new(job);
         let (timer, events) = mpsc::channel::<bool>();

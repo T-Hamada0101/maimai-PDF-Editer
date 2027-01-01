@@ -232,6 +232,9 @@ impl Document {
             data["can_undo"] = m["undo"].clone();
             data["can_redo"] = m["redo"].clone();
             data["close_blockers"] = json!(self.close_blockers());
+            if !self.gui() {
+                data["input_check"] = json!("basic_passed");
+            }
             if data["permissions"]["text"] == true {
                 data["needs_review"] = json!(self.needs_review());
                 data["ocr_saved"] = m["ocrSaved"].clone();

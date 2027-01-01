@@ -18,7 +18,8 @@ chrome.webview.addEventListener('message',({data:m})=>{
   }
   if(m.event==='close')return activeTab?.dispatch('quit');
   if(m.event==='progress'){
-    if(m.tab===activeTab?.id)activeTab.busyInfo('印刷中　'+m.done+' / '+m.total+' 面');
+    if(activeTab?.state.cmd?.inspection?.id===m.tab)activeTab.busyInfo('詳細検査中　'+m.done+' / '+m.total+' ページ');
+    else if(m.tab===activeTab?.id)activeTab.busyInfo('印刷中　'+m.done+' / '+m.total+' 面');
     return;
   }
   const slot=pending.get(m.id);

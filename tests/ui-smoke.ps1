@@ -12,6 +12,8 @@ param(
     [string] $ProtectedFixture,
     [string] $LegacyOcr,
     [string] $OcrRegressionPython,
+    [string] $SafetyFixtures,
+    [switch] $SafetyOnly,
     [switch] $MixedAll,
     [switch] $Virtual,
     [string] $LargePdf,
@@ -141,6 +143,13 @@ function Invoke-EditorTest([string]$Name,[string]$Size,[string]$Kind,[string]$Do
     Write-Output "PASS $Name"
 }
 try {
+    if ($SafetyOnly -and !$SafetyFixtures) { throw 'Generate fixtures with tests/safety-fixture.py and specify -SafetyFixtures.' }
+    if ($SafetyFixtures) {
+        Invoke-EditorTest 'safety' '1376x888' 'safety' (Join-Path $SafetyFixtures 'links.pdf')
+        Invoke-EditorTest 'safety-review' '920x620' 'safety-review' (Join-Path $SafetyFixtures 'review.pdf')
+        Invoke-EditorTest 'safety-cancel' '920x620' 'safety-cancel' (Join-Path $SafetyFixtures 'review.pdf')
+        if ($SafetyOnly) { return }
+    }
     Invoke-EditorTest 'gui-bridge' '1376x888' 'gui-bridge'
     if ($ProtectedPdf) {
         Invoke-EditorTest 'gui-bridge-protected' '1152x760' 'gui-bridge' (Resolve-Path -LiteralPath $ProtectedPdf).Path
